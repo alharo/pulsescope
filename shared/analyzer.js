@@ -1,0 +1,807 @@
+/**
+ * Multilingual text normalization, tokenization (Latin, Indonesian, Spanish,
+ * Arabic with diacritic folding, Devanagari with combining marks, and Mandarin
+ * compound + filtered n-gram segmentation), sentiment scoring, related-word
+ * heatmap aggregation, co-occurrence matrix, timeline bucketing, and crisis alerts.
+ *
+ * Uses strictly Web-standard APIs for Cloudflare Pages Functions compatibility.
+ */
+
+import {
+  SENTIMENT_LEXICONS,
+  NEGATIONS,
+  INTENSIFIERS,
+  STOPWORDS,
+  BOILERPLATE_TERMS,
+  ZH_COMPOUNDS,
+  ZH_COMPOUND_SET,
+  ZH_BOUNDARY_CHARS,
+  SUPPORTED_LANGS,
+} from './lexicons.js';
+
+const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g;
+const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu;
+const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u0640]/g;
+const SPANISH_ACCENTS_MAP = { á: 'a', é: 'e', í: 'i', ó: 'o', ú: 'u', ü: 'u', ñ: 'n' };
+
+/**
+ * Normalize raw language code to one of the 6 supported languages.
+ */
+export function normalizeLang(lang) {
+  const clean = String(lang || 'en').trim().toLowerCase().slice(0, 2);
+  return SUPPORTED_LANGS.includes(clean) ? clean : 'en';
+}
+
+/**
+ * Normalize text according to script rules (Unicode NFC, Arabic unification, etc.).
+ */
+export function normalizeText(text, lang = 'en') {
+  if (!text) return '';
+  let out = String(text).normalize('NFC');
+  if (lang === 'ar' || /[\u0600-\u06ff]/.test(out)) {
+    out = out
+      .replace(ARABIC_DIACRITICS_RE, '')
+      .replace(/[أإآٱ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/ؤ/g, 'و')
+      .replace(/ئ/g, 'ي');
+  }
+  return out;
+}
+
+/**
+ * Fold Spanish accents for lexicon matching while preserving display text separately.
+ */
+function foldToken(token, lang) {
+  let t = token.toLowerCase();
+  if (lang === 'es') {
+    t = t.replace(/[áéíóúüñ]/g, (ch) => SPANISH_ACCENTS_MAP[ch] || ch);
+  }
+  if (lang === 'ar') {
+    t = normalizeText(t, 'ar');
+  }
+  // Strip trailing English possessive
+  if (t.endsWith("'s") || t.endsWith('’s')) {
+    t = t.slice(0, -2);
+  }
+  return t;
+}
+
+/**
+ * Strip common Arabic definite article prefix 'ال' for lexicon fallback matching.
+ */
+function stripArabicPrefix(token) {
+  if (token.startsWith('وال') && token.length > 5) return token.slice(3);
+  if (token.startsWith('بال') && token.length > 5) return token.slice(3);
+  if (token.startsWith('لل') && token.length > 4) return token.slice(2);
+  if (token.startsWith('ال') && token.length > 4) return token.slice(2);
+  return token;
+}
+
+/**
+ * Check if a string contains CJK Han characters.
+ */
+export function hasCJK(str) {
+  return /[\u4e00-\u9fff]/.test(str || '');
+}
+
+/**
+ * Extract Mandarin compounds plus stopword-filtered 2-3 char n-grams.
+ * Subsumed 2-char n-grams are dropped when a covering compound or 3-char token exists.
+ */
+function extractChineseTerms(text) {
+  const runs = text.match(CJK_RUN_RE) || [];
+  const results = [];
+  const compoundHits = new Set();
+
+  for (const run of runs) {
+    // 1. Dictionary compound matching (longest first)
+    const matchedSpans = [];
+    for (const compound of ZH_COMPOUNDS) {
+      if (compound.length < 2 || compound.length > run.length) continue;
+      let idx = run.indexOf(compound);
+      while (idx !== -1) {
+        matchedSpans.push([idx, idx + compound.length]);
+        compoundHits.add(compound);
+        results.push(compound);
+        idx = run.indexOf(compound, idx + 1);
+      }
+    }
+
+    // 2. Mask multi-char Chinese stopwords/boilerplate so n-grams never slice them
+    const covered = new Uint8Array(run.length);
+    for (const [s, e] of matchedSpans) {
+      for (let i = s; i < e; i++) covered[i] = 1;
+    }
+    for (const sw of STOPWORDS.zh) {
+      if (sw.length < 2 || sw.length > run.length) continue;
+      let idx = run.indexOf(sw);
+      while (idx !== -1) {
+        for (let i = idx; i < idx + sw.length; i++) covered[i] = 1;
+        idx = run.indexOf(sw, idx + 1);
+      }
+    }
+
+    // 3. Fallback 2-char and 3-char n-grams from uncovered regions
+    let segStart = -1;
+    for (let i = 0; i <= run.length; i++) {
+      const isUncovered = i < run.length && covered[i] === 0;
+      if (isUncovered && segStart === -1) {
+        segStart = i;
+      } else if (!isUncovered && segStart !== -1) {
+        const seg = run.slice(segStart, i);
+        if (seg.length >= 2) {
+          if (seg.length <= 3) {
+            if (!isJunkZhGram(seg)) results.push(seg);
+          } else {
+            for (let k = 0; k <= seg.length - 3; k++) {
+              const g3 = seg.slice(k, k + 3);
+              if (!isJunkZhGram(g3)) results.push(g3);
+            }
+            for (let k = 0; k <= seg.length - 2; k++) {
+              const g2 = seg.slice(k, k + 2);
+              if (isJunkZhGram(g2)) continue;
+              if (compoundHits.has(g2)) continue;
+              results.push(g2);
+            }
+          }
+        }
+        segStart = -1;
+      }
+    }
+  }
+  return results;
+}
+
+function isJunkZhGram(gram) {
+  if (gram.length < 2) return true;
+  if (STOPWORDS.zh.has(gram)) return true;
+  const first = gram[0];
+  const last = gram[gram.length - 1];
+  if (ZH_BOUNDARY_CHARS.has(first) || ZH_BOUNDARY_CHARS.has(last)) return true;
+  if (gram.length === 2 && first === last) return true;
+  return false;
+}
+
+/**
+ * Tokenize text into normalized tokens preserving Devanagari combining marks,
+ * Arabic normalized words, Latin/Indonesian/Spanish words, and Mandarin terms.
+ */
+export function tokenize(text, lang = 'en') {
+  const norm = normalizeText(text, lang);
+  if (!norm) return [];
+
+  const tokens = [];
+  const rawMatches = norm.match(UNICODE_WORD_RE) || [];
+
+  for (const raw of rawMatches) {
+    if (hasCJK(raw)) {
+      const cjkTerms = extractChineseTerms(raw);
+      for (const ct of cjkTerms) tokens.push(ct);
+      // Also preserve embedded Latin acronyms inside mixed CJK text (e.g. "AI", "EV")
+      const latinParts = raw.match(/[A-Za-z0-9]{2,}/g) || [];
+      for (const lp of latinParts) tokens.push(lp.toLowerCase());
+    } else {
+      const folded = foldToken(raw, lang);
+      if (folded.length >= 2) tokens.push(folded);
+    }
+  }
+  return tokens;
+}
+
+/**
+ * Lookup sentiment weight for a token in the active language with English fallback
+ * (and Arabic prefix stripping).
+ */
+function lookupWeight(token, lang) {
+  const activeLex = SENTIMENT_LEXICONS[lang] || SENTIMENT_LEXICONS.en;
+  if (Object.prototype.hasOwnProperty.call(activeLex.positive, token)) {
+    return activeLex.positive[token];
+  }
+  if (Object.prototype.hasOwnProperty.call(activeLex.negative, token)) {
+    return activeLex.negative[token];
+  }
+  if (lang === 'ar') {
+    const bare = stripArabicPrefix(token);
+    if (bare !== token) {
+      if (Object.prototype.hasOwnProperty.call(activeLex.positive, bare)) {
+        return activeLex.positive[bare];
+      }
+      if (Object.prototype.hasOwnProperty.call(activeLex.negative, bare)) {
+        return activeLex.negative[bare];
+      }
+    }
+  }
+  // English fallback for mixed-language tech/news/social text
+  if (lang !== 'en' && /^[a-z0-9'-]+$/.test(token)) {
+    if (Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.en.positive, token)) {
+      return SENTIMENT_LEXICONS.en.positive[token];
+    }
+    if (Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.en.negative, token)) {
+      return SENTIMENT_LEXICONS.en.negative[token];
+    }
+  }
+  return 0;
+}
+
+/**
+ * Score Mandarin text via direct longest-match substring scan against the
+ * weighted ZH lexicon, respecting preceding negation and intensifier cues.
+ */
+function scoreChineseClauses(text) {
+  const matched = [];
+  let sum = 0;
+  let hits = 0;
+  const zhLex = SENTIMENT_LEXICONS.zh;
+  const entries = [
+    ...Object.entries(zhLex.positive).map(([term, w]) => ({ term, w })),
+    ...Object.entries(zhLex.negative).map(([term, w]) => ({ term, w })),
+  ].sort((a, b) => b.term.length - a.term.length);
+
+  const used = new Uint8Array(text.length);
+  for (const { term, w } of entries) {
+    let idx = text.indexOf(term);
+    while (idx !== -1) {
+      let overlap = false;
+      for (let i = idx; i < idx + term.length; i++) {
+        if (used[i]) {
+          overlap = true;
+          break;
+        }
+      }
+      if (!overlap) {
+        for (let i = idx; i < idx + term.length; i++) used[i] = 1;
+        const prefix = text.slice(Math.max(0, idx - 3), idx);
+        const negated = NEGATIONS.zh.some((n) => prefix.includes(n));
+        const intensified = INTENSIFIERS.zh.some((it) => prefix.includes(it));
+        let score = w;
+        if (intensified) score *= 1.35;
+        if (negated) score *= -0.75;
+        sum += score;
+        hits += 1;
+        matched.push({ term, score: Number(score.toFixed(2)), negated, intensified });
+      }
+      idx = text.indexOf(term, idx + 1);
+    }
+  }
+  return { sum, hits, matched };
+}
+
+/**
+ * Analyze sentiment of a text snippet in any supported language.
+ * Returns normalized score in [-1, 1], label ('positive'|'neutral'|'negative'),
+ * and matched sentiment terms for UI transparency.
+ */
+export function analyzeSentiment(text, lang = 'en') {
+  const normLang = normalizeLang(lang);
+  const norm = normalizeText(text, normLang);
+  if (!norm.trim()) {
+    return { score: 0, label: 'neutral', matchedTerms: [] };
+  }
+
+  let totalScore = 0;
+  let hitCount = 0;
+  const matchedTerms = [];
+
+  // Mandarin clause scoring when CJK characters appear
+  if (hasCJK(norm)) {
+    const zhRes = scoreChineseClauses(norm);
+    totalScore += zhRes.sum;
+    hitCount += zhRes.hits;
+    matchedTerms.push(...zhRes.matched);
+  }
+
+  // Whitespace / script token scoring
+  const words = (norm.match(UNICODE_WORD_RE) || [])
+    .filter((w) => !hasCJK(w))
+    .map((w) => foldToken(w, normLang))
+    .filter((w) => w.length >= 2);
+
+  const negSet =
+    NEGATIONS[normLang] instanceof Set ? NEGATIONS[normLang] : NEGATIONS.en;
+  const intSet =
+    INTENSIFIERS[normLang] instanceof Set ? INTENSIFIERS[normLang] : INTENSIFIERS.en;
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const weight = lookupWeight(word, normLang);
+    if (!weight) continue;
+
+    // 2-token negation & intensifier lookback window
+    const prev1 = i >= 1 ? words[i - 1] : '';
+    const prev2 = i >= 2 ? words[i - 2] : '';
+    const negated =
+      negSet.has(prev1) ||
+      negSet.has(prev2) ||
+      NEGATIONS.en.has(prev1) ||
+      NEGATIONS.en.has(prev2);
+    const intensified =
+      intSet.has(prev1) ||
+      intSet.has(prev2) ||
+      INTENSIFIERS.en.has(prev1) ||
+      INTENSIFIERS.en.has(prev2);
+
+    let adj = weight;
+    if (intensified) adj *= 1.35;
+    if (negated) adj *= -0.75;
+
+    totalScore += adj;
+    hitCount += 1;
+    matchedTerms.push({
+      term: word,
+      score: Number(adj.toFixed(2)),
+      negated,
+      intensified,
+    });
+  }
+
+  // Smooth bounded normalization to [-1, +1]
+  // Using tanh(totalScore / 3.8) rewards stronger/multiple signals without jumping to extremes on 1 weak word.
+  const rawNormalized = hitCount === 0 ? 0 : Math.tanh(totalScore / 3.8);
+  const score = Number(rawNormalized.toFixed(3));
+  let label = 'neutral';
+  if (score >= 0.12) label = 'positive';
+  else if (score <= -0.12) label = 'negative';
+
+  return {
+    score,
+    label,
+    matchedTerms: matchedTerms.slice(0, 8),
+  };
+}
+
+/**
+ * Determine whether a token should be excluded from related-word extraction.
+ */
+function isExcludedTerm(term, queryTerms, lang) {
+  if (!term) return true;
+  const lower = term.toLowerCase();
+  if (/^\d+$/.test(lower)) return true;
+  if (BOILERPLATE_TERMS.has(lower)) return true;
+  if (STOPWORDS[lang] instanceof Set && STOPWORDS[lang].has(lower)) return true;
+  if (STOPWORDS.zh instanceof Set && STOPWORDS.zh.has(term)) return true;
+  if (STOPWORDS.en.has(lower)) return true;
+  if (!hasCJK(term) && term.length < 3) return true;
+  if (hasCJK(term) && term.length < 2) return true;
+  if (queryTerms.has(lower) || queryTerms.has(term)) return true;
+  // Filter terms that are pure substrings of long query terms or vice versa in CJK
+  for (const qt of queryTerms) {
+    if (qt.length >= 2 && lower === qt) return true;
+    if (hasCJK(term) && hasCJK(qt)) {
+      if (term === qt || qt.includes(term) || term.includes(qt)) return true;
+    }
+    if (!hasCJK(term) && !hasCJK(qt) && qt.length >= 4) {
+      if (lower === `${qt}s` || qt === `${lower}s` || lower === `${qt}es`) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Format display form for a related term.
+ */
+function formatTermDisplay(term, lang) {
+  if (hasCJK(term) || lang === 'ar' || lang === 'hi') return term;
+  if (term.length <= 3 && ['ai', 'ev', 'evs', 'gdp', 'ipo', 'usb', 'gpu', 'api', 'nft', 'esg', 'ceo', 'roi', 'b2b'].includes(term)) {
+    return term.toUpperCase();
+  }
+  return term;
+}
+
+/**
+ * Extract unique related terms for a single mention (excluding query terms & boilerplate).
+ */
+function extractMentionTerms(mention, queryTerms, lang) {
+  const combined = `${mention.title || ''} ${mention.snippet || ''}`;
+  const rawTokens = tokenize(combined, lang);
+  const seen = new Set();
+  const filtered = [];
+
+  for (const tok of rawTokens) {
+    if (isExcludedTerm(tok, queryTerms, lang)) continue;
+    // Also skip publisher name words to prevent news outlet pollution
+    if (mention.sourceWords && mention.sourceWords.has(tok)) continue;
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      filtered.push(tok);
+    }
+  }
+
+  // Collapse subsumed 2-char CJK n-grams when a 3+ char compound containing them exists in the same mention
+  if (lang === 'zh' || filtered.some((t) => hasCJK(t))) {
+    const longer = filtered.filter((t) => hasCJK(t) && (t.length >= 3 || ZH_COMPOUND_SET.has(t)));
+    if (longer.length > 0) {
+      return filtered.filter((t) => {
+        if (!hasCJK(t) || t.length >= 3 || ZH_COMPOUND_SET.has(t)) return true;
+        return !longer.some((lt) => lt.includes(t));
+      });
+    }
+  }
+
+  return filtered;
+}
+
+/**
+ * Build a set of words from a publisher/source name so they don't crowd the heatmap.
+ */
+function getSourceWordSet(sourceName) {
+  if (!sourceName) return new Set();
+  const words = String(sourceName).toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  return new Set(words.filter((w) => w.length >= 3));
+}
+
+/**
+ * Build time-bucketed sentiment timeline for 24h, 7d, or 30d.
+ */
+function buildTimeline(mentions, range = '7d') {
+  const now = Date.now();
+  const bucketCount = range === '24h' ? 8 : range === '30d' ? 15 : 7;
+  const bucketMs =
+    range === '24h'
+      ? 3 * 3600 * 1000
+      : range === '30d'
+        ? 2 * 86400 * 1000
+        : 86400 * 1000;
+
+  const endTime = now;
+  const startTime = endTime - bucketCount * bucketMs;
+  const buckets = Array.from({ length: bucketCount }, (_, i) => {
+    const t = new Date(startTime + (i + 1) * bucketMs);
+    let label = '';
+    if (range === '24h') {
+      label = `${String(t.getUTCHours()).padStart(2, '0')}:00`;
+    } else {
+      label = `${t.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })} ${t.getUTCDate()}`;
+    }
+    return {
+      key: `${range}-${i}`,
+      timestamp: t.toISOString(),
+      label,
+      positive: 0,
+      neutral: 0,
+      negative: 0,
+      total: 0,
+      scoreSum: 0,
+      avgScore: 0,
+    };
+  });
+
+  for (const m of mentions) {
+    const ts = new Date(m.publishedAt).getTime();
+    const clamped = Number.isFinite(ts)
+      ? Math.max(startTime, Math.min(endTime - 1, ts))
+      : endTime - 1;
+    const idx = Math.min(
+      bucketCount - 1,
+      Math.max(0, Math.floor((clamped - startTime) / bucketMs))
+    );
+    const b = buckets[idx];
+    b[m.sentiment] += 1;
+    b.total += 1;
+    b.scoreSum += m.score;
+  }
+
+  return buckets.map(({ scoreSum, ...rest }) => ({
+    ...rest,
+    avgScore: rest.total > 0 ? Number((scoreSum / rest.total).toFixed(3)) : 0,
+  }));
+}
+
+/**
+ * Detect elevated negative sentiment or sudden mention spikes.
+ */
+function computeCrisisAlert(summary, timeline) {
+  const { totalMentions, negativePct } = summary;
+  const negativeRatio = totalMentions > 0 ? summary.negativeCount / totalMentions : 0;
+
+  // Spike ratio: compare most recent bucket vs mean of prior active buckets
+  let spikeRatio = 1;
+  if (timeline.length >= 3) {
+    const recent = timeline[timeline.length - 1].total;
+    const prior = timeline.slice(0, -1).map((b) => b.total);
+    const avgPrior = prior.reduce((a, b) => a + b, 0) / prior.length;
+    if (avgPrior >= 1) {
+      spikeRatio = Number((recent / avgPrior).toFixed(2));
+    } else if (recent >= 5) {
+      spikeRatio = 2.0;
+    }
+  }
+
+  const reasons = [];
+  const reasonCodes = [];
+  let level = 'normal';
+
+  if (totalMentions >= 4) {
+    if (negativeRatio >= 0.45 || (negativeRatio >= 0.35 && spikeRatio >= 1.8)) {
+      level = 'critical';
+    } else if (negativeRatio >= 0.3 || spikeRatio >= 1.6) {
+      level = 'elevated';
+    }
+  }
+
+  if (negativeRatio >= 0.45) {
+    reasons.push(`Negative share reached ${negativePct}% (threshold 45%)`);
+    reasonCodes.push({ code: 'neg_critical', pct: negativePct });
+  } else if (negativeRatio >= 0.3) {
+    reasons.push(`Elevated negative share at ${negativePct}% (watch threshold 30%)`);
+    reasonCodes.push({ code: 'neg_elevated', pct: negativePct });
+  }
+  if (spikeRatio >= 1.6 && totalMentions >= 4) {
+    reasons.push(`Latest mention volume spiked ${spikeRatio}× above baseline`);
+    reasonCodes.push({ code: 'spike', ratio: spikeRatio });
+  }
+
+  return {
+    level,
+    negativeRatio: Number(negativeRatio.toFixed(3)),
+    negativePct,
+    spikeRatio,
+    reasons,
+    reasonCodes,
+  };
+}
+
+/**
+ * Full analysis pipeline: enriches mentions with sentiment & matched terms,
+ * aggregates related-word sentiment heatmap, 10x10 co-occurrence matrix,
+ * timeline, channel breakdown, top sources, summary KPIs, and crisis alert.
+ */
+export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
+  const normLang = normalizeLang(lang);
+  const queryNorm = normalizeText(query || '', normLang);
+  const queryTerms = new Set(tokenize(queryNorm, normLang));
+  // Include raw lowercased query words and compact hashtag forms (e.g. "electricvehicle")
+  for (const qPart of queryNorm.toLowerCase().split(/[\s,+"']+/)) {
+    if (qPart.length >= 2) queryTerms.add(qPart);
+  }
+  const compactQuery = queryNorm.toLowerCase().replace(/[\s\-_#]+/g, '');
+  if (compactQuery.length >= 2) {
+    queryTerms.add(compactQuery);
+    queryTerms.add(`${compactQuery}s`);
+  }
+
+  const termStats = new Map();
+  const channelCounts = {
+    news: { channel: 'news', total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
+    social: { channel: 'social', total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
+    forum: { channel: 'forum', total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
+  };
+  const sourceStats = new Map();
+
+  let positiveCount = 0;
+  let neutralCount = 0;
+  let negativeCount = 0;
+  let totalScoreSum = 0;
+
+  const enriched = rawMentions.map((item, idx) => {
+    const id = item.id || `m-${idx + 1}`;
+    const fullText = `${item.title || ''}. ${item.snippet || ''}`;
+    const { score, label, matchedTerms } = analyzeSentiment(fullText, normLang);
+    const channel = ['news', 'social', 'forum'].includes(item.channel) ? item.channel : 'news';
+
+    if (label === 'positive') positiveCount += 1;
+    else if (label === 'negative') negativeCount += 1;
+    else neutralCount += 1;
+    totalScoreSum += score;
+
+    const ch = channelCounts[channel];
+    ch.total += 1;
+    ch[label] += 1;
+    ch.scoreSum += score;
+
+    const srcName = (item.source || 'Unknown Source').trim();
+    if (!sourceStats.has(srcName)) {
+      sourceStats.set(srcName, {
+        name: srcName,
+        channel,
+        total: 0,
+        positive: 0,
+        neutral: 0,
+        negative: 0,
+        scoreSum: 0,
+      });
+    }
+    const ss = sourceStats.get(srcName);
+    ss.total += 1;
+    ss[label] += 1;
+    ss.scoreSum += score;
+
+    const terms = extractMentionTerms(
+      { ...item, sourceWords: getSourceWordSet(srcName) },
+      queryTerms,
+      normLang
+    );
+
+    for (const term of terms) {
+      if (!termStats.has(term)) {
+        termStats.set(term, {
+          key: term,
+          term: formatTermDisplay(term, normLang),
+          count: 0,
+          positive: 0,
+          neutral: 0,
+          negative: 0,
+          scoreSum: 0,
+          channels: { news: 0, social: 0, forum: 0 },
+          sampleIds: [],
+        });
+      }
+      const st = termStats.get(term);
+      st.count += 1;
+      st[label] += 1;
+      st.scoreSum += score;
+      st.channels[channel] += 1;
+      if (st.sampleIds.length < 8) st.sampleIds.push(id);
+    }
+
+    return {
+      id,
+      title: item.title || '',
+      snippet: item.snippet || '',
+      url: item.url || '',
+      source: srcName,
+      channel,
+      publishedAt: item.publishedAt || new Date().toISOString(),
+      lang: item.lang || normLang,
+      sentiment: label,
+      score,
+      matchedTerms,
+      terms: terms.slice(0, 12).map((t) => formatTermDisplay(t, normLang)),
+      termKeys: terms,
+    };
+  });
+
+  // Sort mentions newest first
+  enriched.sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
+
+  // Rank related terms: prefer higher count, slight tie-break by sentiment strength
+  const allRankedTerms = Array.from(termStats.values())
+    .filter((t) => t.count >= (enriched.length >= 10 ? 2 : 1))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return Math.abs(b.scoreSum) - Math.abs(a.scoreSum);
+    });
+
+  // Fallback if fewer than 12 terms met count >= 2
+  const sourceTermList =
+    allRankedTerms.length >= 12
+      ? allRankedTerms
+      : Array.from(termStats.values()).sort((a, b) => b.count - a.count || Math.abs(b.scoreSum) - Math.abs(a.scoreSum));
+
+  const relatedWords = sourceTermList.slice(0, 24).map((t) => {
+    const avgScore = t.count > 0 ? Number((t.scoreSum / t.count).toFixed(3)) : 0;
+    const balanceNet =
+      t.count > 0 ? Math.round(((t.positive - t.negative) / t.count) * 100) : 0;
+    // Blend count balance with rounded avgScore when count balance is 0 so tile label and score always agree
+    const netSentiment =
+      balanceNet !== 0 ? balanceNet : Math.round(avgScore * 100);
+    let dominant = 'neutral';
+    if (avgScore >= 0.12 || netSentiment >= 15) dominant = 'positive';
+    else if (avgScore <= -0.12 || netSentiment <= -15) dominant = 'negative';
+    return {
+      key: t.key,
+      term: t.term,
+      count: t.count,
+      positive: t.positive,
+      neutral: t.neutral,
+      negative: t.negative,
+      avgScore,
+      netSentiment,
+      dominant,
+      channels: t.channels,
+      sampleIds: t.sampleIds,
+    };
+  });
+
+  // Top 10x10 symmetric co-occurrence matrix
+  const coTerms = relatedWords.slice(0, 10);
+  const coKeys = coTerms.map((t) => t.key);
+  const coIndex = new Map(coKeys.map((k, i) => [k, i]));
+  const n = coTerms.length;
+  const pairCount = Array.from({ length: n }, () => new Array(n).fill(0));
+  const pairScore = Array.from({ length: n }, () => new Array(n).fill(0));
+
+  for (const m of enriched) {
+    const hits = [];
+    for (const tk of m.termKeys) {
+      const idx = coIndex.get(tk);
+      if (idx !== undefined) hits.push(idx);
+    }
+    for (let i = 0; i < hits.length; i++) {
+      const r = hits[i];
+      pairCount[r][r] += 1;
+      pairScore[r][r] += m.score;
+      for (let j = i + 1; j < hits.length; j++) {
+        const c = hits[j];
+        pairCount[r][c] += 1;
+        pairCount[c][r] += 1;
+        pairScore[r][c] += m.score;
+        pairScore[c][r] += m.score;
+      }
+    }
+  }
+
+  let maxOffDiag = 1;
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (r !== c && pairCount[r][c] > maxOffDiag) {
+        maxOffDiag = pairCount[r][c];
+      }
+    }
+  }
+
+  const coCells = [];
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const count = pairCount[r][c];
+      const avgScore = count > 0 ? Number((pairScore[r][c] / count).toFixed(3)) : 0;
+      const intensity =
+        r === c ? 1 : count > 0 ? Number((count / maxOffDiag).toFixed(3)) : 0;
+      coCells.push({
+        row: r,
+        col: c,
+        rowTerm: coTerms[r].term,
+        colTerm: coTerms[c].term,
+        rowKey: coTerms[r].key,
+        colKey: coTerms[c].key,
+        count,
+        avgScore,
+        intensity,
+        isDiagonal: r === c,
+      });
+    }
+  }
+
+  const totalMentions = enriched.length;
+  const pct = (val) => (totalMentions > 0 ? Math.round((val / totalMentions) * 100) : 0);
+  const summary = {
+    totalMentions,
+    positiveCount,
+    neutralCount,
+    negativeCount,
+    positivePct: pct(positiveCount),
+    neutralPct: pct(neutralCount),
+    negativePct: pct(negativeCount),
+    netSentimentScore:
+      totalMentions > 0 ? Math.round(((positiveCount - negativeCount) / totalMentions) * 100) : 0,
+    avgScore: totalMentions > 0 ? Number((totalScoreSum / totalMentions).toFixed(3)) : 0,
+    uniqueSources: sourceStats.size,
+  };
+
+  const timeline = buildTimeline(enriched, range);
+  const alert = computeCrisisAlert(summary, timeline);
+
+  const channels = Object.values(channelCounts).map(({ scoreSum, ...c }) => ({
+    ...c,
+    avgScore: c.total > 0 ? Number((scoreSum / c.total).toFixed(3)) : 0,
+  }));
+
+  const topSources = Array.from(sourceStats.values())
+    .sort((a, b) => b.total - a.total || Math.abs(b.scoreSum) - Math.abs(a.scoreSum))
+    .slice(0, 10)
+    .map(({ scoreSum, ...s }) => ({
+      ...s,
+      avgScore: s.total > 0 ? Number((scoreSum / s.total).toFixed(3)) : 0,
+      netSentiment:
+        s.total > 0 ? Math.round(((s.positive - s.negative) / s.total) * 100) : 0,
+    }));
+
+  return {
+    summary,
+    alert,
+    relatedWords,
+    coOccurrence: {
+      terms: coTerms.map((t) => ({ key: t.key, term: t.term, count: t.count })),
+      cells: coCells,
+      maxOffDiag,
+    },
+    timeline,
+    channels,
+    topSources,
+    mentions: enriched.map(({ termKeys, ...rest }) => ({
+      ...rest,
+      termKeys: termKeys.slice(0, 20),
+    })),
+  };
+}
