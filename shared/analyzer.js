@@ -822,10 +822,13 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
         s.total > 0 ? Math.round(((s.positive - s.negative) / s.total) * 100) : 0,
     }));
 
+  const relatedPhrases = extractRelatedPhrases(enriched, relatedWords, queryNorm, normLang);
+
   return {
     summary,
     alert,
     relatedWords,
+    relatedPhrases,
     coOccurrence: {
       terms: coTerms.map((t) => ({ key: t.key, term: t.term, count: t.count })),
       cells: coCells,
@@ -840,4 +843,202 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
       termKeys: termKeys.slice(0, 20),
     })),
   };
+}
+
+/**
+ * Check if a token is ineligible to start or end a display phrase.
+ */
+function isPhraseStopToken(lower, lang) {
+  if (!lower || lower.length < 2) return true;
+  if (/^\d+$/.test(lower)) return true;
+  if (BOILERPLATE_TERMS.has(lower)) return true;
+  if (STOPWORDS.en.has(lower)) return true;
+  if (STOPWORDS[lang] instanceof Set && STOPWORDS[lang].has(lower)) return true;
+  return false;
+}
+
+/**
+ * Title-case a single Latin phrase cleanly if it lacks existing uppercase letters.
+ */
+function formatPhraseDisplay(raw, lang) {
+  if (hasCJK(raw) || lang === 'ar' || lang === 'hi') return raw;
+  return raw
+    .split(/\s+/)
+    .map((word) => {
+      if (/[A-Z]{2,}/.test(word)) return word;
+      if (word.length <= 3 && ['ev', 'evs', 'ai', 'id', 'bbm', 'pln', 'spbu', 'spklu', 'uk', 'us', 'eu'].includes(word.toLowerCase())) {
+        return word.toUpperCase();
+      }
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
+}
+
+/**
+ * Extract up to 6 dynamic, human-readable 2–3 word phrases most associated with the search query
+ * from mention titles (with clean fallback to top relatedWords when fewer multi-word phrases repeat).
+ */
+function extractRelatedPhrases(enriched, relatedWords, queryNorm, lang) {
+  const qLower = String(queryNorm || '').trim().toLowerCase();
+  const qTokens = new Set(qLower.match(/[\p{L}\p{M}\p{N}]+/gu) || []);
+  const compactQ = qLower.replace(/[\s\-_#]+/g, '');
+  const phraseMap = new Map();
+
+  for (const m of enriched) {
+    const cleanTitle = String(m.title || '')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/www\.\S+/gi, ' ')
+      .replace(/[|•·—–:!?()[\]"'“”‘’]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanTitle) continue;
+
+    // For Mandarin/CJK text, reuse compound/n-gram extraction directly
+    if (lang === 'zh' || hasCJK(cleanTitle)) {
+      const seenInDoc = new Set();
+      const cjkTokens = extractChineseTerms(cleanTitle);
+      for (const ct of cjkTokens) {
+        if (ct.length < 2) continue;
+        if (qLower.includes(ct) || ct.includes(qLower)) continue;
+        if (STOPWORDS.zh.has(ct) || seenInDoc.has(ct)) continue;
+        seenInDoc.add(ct);
+        if (!phraseMap.has(ct)) {
+          phraseMap.set(ct, { phrase: ct, key: ct, words: [ct], count: 0, positive: 0, negative: 0, scoreSum: 0, isMulti: ct.length >= 3 });
+        }
+        const entry = phraseMap.get(ct);
+        entry.count += 1;
+        if (m.sentiment === 'positive') entry.positive += 1;
+        else if (m.sentiment === 'negative') entry.negative += 1;
+        entry.scoreSum += m.score;
+      }
+      continue;
+    }
+
+    const rawWords = cleanTitle.match(/[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu) || [];
+    const seenInDoc = new Set();
+    const srcLowerWords = new Set(
+      String(m.source || '')
+        .toLowerCase()
+        .match(/[\p{L}\p{N}]+/gu) || []
+    );
+
+    for (const size of [3, 2]) {
+      for (let i = 0; i <= rawWords.length - size; i++) {
+        const slice = rawWords.slice(i, i + size);
+        const lowers = slice.map((w) => foldToken(w, lang));
+        const first = lowers[0];
+        const last = lowers[lowers.length - 1];
+
+        if (isPhraseStopToken(first, lang) || isPhraseStopToken(last, lang)) continue;
+        if (lowers.some((lw) => BOILERPLATE_TERMS.has(lw) || /^https?/.test(lw) || /^\d+$/.test(lw))) continue;
+        // Skip phrases whose words are all part of the publisher/source name
+        if (lowers.every((lw) => srcLowerWords.has(lw) && lw.length >= 3)) continue;
+        // Skip phrases made exclusively of query tokens or equal to compact query
+        const key = lowers.join(' ');
+        const compactKey = lowers.join('');
+        if (key === qLower || compactKey === compactQ) continue;
+        if (lowers.every((lw) => qTokens.has(lw))) continue;
+        if (lowers.some((lw) => qLower.length >= 4 && qLower.includes(lw) && lw.length === qLower.length)) continue;
+        // Skip 3-word phrases where middle word is also boilerplate
+        if (size === 3 && (lowers[1].length < 2 || srcLowerWords.has(lowers[1]) && lowers[1].length >= 4)) continue;
+
+        if (seenInDoc.has(key)) continue;
+        seenInDoc.add(key);
+
+        if (!phraseMap.has(key)) {
+          const display = formatPhraseDisplay(slice.join(' '), lang);
+          phraseMap.set(key, {
+            phrase: display,
+            key,
+            words: lowers,
+            count: 0,
+            positive: 0,
+            negative: 0,
+            scoreSum: 0,
+            isMulti: size >= 2,
+          });
+        }
+        const entry = phraseMap.get(key);
+        entry.count += 1;
+        if (m.sentiment === 'positive') entry.positive += 1;
+        else if (m.sentiment === 'negative') entry.negative += 1;
+        entry.scoreSum += m.score;
+      }
+    }
+  }
+
+  // Rank multi-word phrases appearing in >= 2 mentions (3-word slightly preferred when tied on count)
+  const candidates = Array.from(phraseMap.values())
+    .filter((p) => p.count >= 2)
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (b.words.length !== a.words.length) return b.words.length - a.words.length;
+      return Math.abs(b.scoreSum) - Math.abs(a.scoreSum);
+    });
+
+  const selected = [];
+  const usedKeys = new Set();
+
+  for (const cand of candidates) {
+    // Collapse subsumed 2-word sub-phrase if an already-selected 3-word phrase covers >= 70% of its count
+    const subsumed = selected.some(
+      (sel) =>
+        (sel.key.includes(cand.key) && sel.count >= cand.count * 0.7) ||
+        (cand.key.includes(sel.key) && cand.count >= sel.count * 0.7)
+    );
+    if (subsumed) continue;
+    selected.push(cand);
+    usedKeys.add(cand.key);
+    if (selected.length >= 6) break;
+  }
+
+  // Supplement up to 6 entries from top relatedWords without duplicating words already represented
+  if (selected.length < 6) {
+    const coveredTokens = new Set();
+    for (const s of selected) {
+      for (const w of s.words) coveredTokens.add(w);
+    }
+    for (const rw of relatedWords || []) {
+      if (selected.length >= 6) break;
+      const rwKey = String(rw.key || '').toLowerCase();
+      if (!rwKey || usedKeys.has(rwKey) || coveredTokens.has(rwKey)) continue;
+      if (qTokens.has(rwKey)) continue;
+      selected.push({
+        phrase: formatPhraseDisplay(rw.term, lang),
+        key: rwKey,
+        words: [rwKey],
+        count: rw.count,
+        positive: rw.positive,
+        negative: rw.negative,
+        scoreSum: rw.avgScore * rw.count,
+        precomputed: rw,
+      });
+      coveredTokens.add(rwKey);
+      usedKeys.add(rwKey);
+    }
+  }
+
+  return selected.slice(0, 6).map((item) => {
+    if (item.precomputed) {
+      return {
+        phrase: item.phrase,
+        count: item.precomputed.count,
+        netSentiment: item.precomputed.netSentiment,
+        dominant: item.precomputed.dominant,
+      };
+    }
+    const avgScore = item.count > 0 ? item.scoreSum / item.count : 0;
+    const balanceNet =
+      item.count > 0 ? Math.round(((item.positive - item.negative) / item.count) * 100) : 0;
+    const netSentiment = balanceNet !== 0 ? balanceNet : Math.round(avgScore * 100);
+    let dominant = 'neutral';
+    if (avgScore >= 0.12 || netSentiment >= 15) dominant = 'positive';
+    else if (avgScore <= -0.12 || netSentiment <= -15) dominant = 'negative';
+    return {
+      phrase: item.phrase,
+      count: item.count,
+      netSentiment,
+      dominant,
+    };
+  });
 }

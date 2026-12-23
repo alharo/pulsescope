@@ -42,7 +42,7 @@ export async function handleHealthRequest(runtime = 'cloudflare-pages') {
   );
 }
 
-export async function handleMonitorRequest(request, { runtime = 'cloudflare-pages' } = {}) {
+export async function handleMonitorRequest(request, { runtime = 'cloudflare-pages', env = {} } = {}) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
@@ -94,6 +94,8 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
       lang,
       range,
       platforms: selectedPlatforms,
+      runtime,
+      env,
     });
     mentions = live.mentions;
     sourceStatus = live.sourceStatus;

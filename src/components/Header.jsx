@@ -1,7 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { LANGUAGE_OPTIONS } from '../i18n/translations.js';
 
 const RANGES = ['24h', '7d', '30d'];
+const REFRESH_PRESETS = [0, 5, 15, 60];
+
+function formatCountdown(sec) {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
 
 export default function Header({
   lang,
@@ -15,8 +23,9 @@ export default function Header({
   onRangeChange,
   loading,
   hasData,
-  autoRefresh,
-  onToggleAutoRefresh,
+  refreshIntervalMin,
+  nextRefreshSec,
+  onChangeRefreshInterval,
   isFullscreen,
   onToggleFullscreen,
   onLoadSample,
@@ -25,6 +34,11 @@ export default function Header({
   t,
 }) {
   const [clockStr, setClockStr] = useState('');
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [customMinInput, setCustomMinInput] = useState(
+    refreshIntervalMin > 0 ? String(refreshIntervalMin) : ''
+  );
+  const popoverWrapRef = useRef(null);
 
   useEffect(() => {
     const updateClock = () => {
@@ -41,10 +55,43 @@ export default function Header({
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!popoverOpen) return undefined;
+    const handleClickOutside = (e) => {
+      if (popoverWrapRef.current && !popoverWrapRef.current.contains(e.target)) {
+        setPopoverOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [popoverOpen]);
+
   const handleFormSubmit = (e) => {
     e.preventDefault();
     onSubmit(queryInput);
   };
+
+  const handleApplyCustom = (e) => {
+    e.preventDefault();
+    const parsed = Math.round(Number(customMinInput));
+    if (!Number.isFinite(parsed) || parsed < 1) return;
+    const clamped = Math.min(1440, parsed);
+    setCustomMinInput(String(clamped));
+    onChangeRefreshInterval(clamped);
+    setPopoverOpen(false);
+  };
+
+  const autoLabel =
+    refreshIntervalMin > 0 ? `Auto ${refreshIntervalMin}m` : t.autoRefreshOff;
+  const countdownText =
+    refreshIntervalMin > 0 && nextRefreshSec > 0 ? formatCountdown(nextRefreshSec) : '';
 
   return (
     <header className="tv-header">
@@ -132,15 +179,76 @@ export default function Header({
         </nav>
 
         <div className="tv-action-row">
-          <button
-            id="auto-refresh-btn"
-            type="button"
-            className={`btn btn-xs ${autoRefresh ? 'btn-active-soft' : ''}`}
-            onClick={onToggleAutoRefresh}
-            title="Auto-refresh every 5 minutes for TV wall"
-          >
-            {autoRefresh ? t.autoRefreshOn : t.autoRefreshOff}
-          </button>
+          <div className="auto-refresh-wrap" ref={popoverWrapRef}>
+            <button
+              id="auto-refresh-btn"
+              type="button"
+              className={`btn btn-xs ${refreshIntervalMin > 0 ? 'btn-active-soft' : ''}`}
+              onClick={() => setPopoverOpen((v) => !v)}
+              title={
+                countdownText
+                  ? `${autoLabel} · ${countdownText}`
+                  : t.autoRefreshOff
+              }
+              aria-expanded={popoverOpen}
+              aria-controls="auto-refresh-popover"
+            >
+              <span className="num-bidi">{autoLabel}</span>
+            </button>
+
+            {popoverOpen && (
+              <div
+                id="auto-refresh-popover"
+                className="auto-refresh-popover"
+                role="dialog"
+                aria-label="Auto-refresh interval"
+              >
+                <div className="auto-preset-grid">
+                  {REFRESH_PRESETS.map((min) => (
+                    <button
+                      key={min}
+                      id={`auto-preset-${min}`}
+                      type="button"
+                      className={`btn btn-xs ${refreshIntervalMin === min ? 'btn-primary' : ''}`}
+                      onClick={() => {
+                        onChangeRefreshInterval(min);
+                        setCustomMinInput(min > 0 ? String(min) : '');
+                        setPopoverOpen(false);
+                      }}
+                    >
+                      {min === 0 ? t.autoRefreshOffShort : `${min}m`}
+                    </button>
+                  ))}
+                </div>
+                <form className="auto-custom-form" onSubmit={handleApplyCustom}>
+                  <input
+                    id="auto-refresh-custom-input"
+                    type="number"
+                    min="1"
+                    max="1440"
+                    className="auto-custom-input mono"
+                    value={customMinInput}
+                    onChange={(e) => setCustomMinInput(e.target.value)}
+                    placeholder={t.autoRefreshCustomPlaceholder}
+                  />
+                  <span className="auto-unit">{t.autoRefreshUnit}</span>
+                  <button
+                    id="auto-refresh-apply-btn"
+                    type="submit"
+                    className="btn btn-xs btn-primary"
+                  >
+                    {t.autoRefreshApply}
+                  </button>
+                </form>
+                {countdownText && (
+                  <div className="auto-countdown mono num-bidi">
+                    ⏱ {countdownText}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <button
             id="tv-fullscreen-btn"
             type="button"

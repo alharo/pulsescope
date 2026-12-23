@@ -13,6 +13,7 @@ import {
   decodeEntities,
   classifyMentionPlatform,
   parseYouTubeInitialData,
+  parseBlueskyPost,
 } from '../shared/sources.js';
 
 test('English sentiment scoring and negation handling', () => {
@@ -170,4 +171,51 @@ test('RSS XML parser decodes entities and strips Google News publisher suffix', 
   assert.ok(!items[0].title.includes('Kompas.com'));
   assert.ok(items[0].title.includes('&'));
   assert.equal(items[0].snippet, '');
+});
+
+test('relatedPhrases extracts multi-word phrases and excludes search query', () => {
+  const now = new Date().toISOString();
+  const mentions = [
+    { id: '1', title: 'Pertamina Patra Niaga siagakan SPBU Siaga di Jatimbalinus', snippet: 'Pasokan BBM aman jelang libur Nataru', source: 'Radar Bali', platform: 'news', publishedAt: now },
+    { id: '2', title: 'Pertamina Patra Niaga perkuat pengawasan energi di Jatimbalinus', snippet: 'SPBU Siaga 24 jam', source: 'Tribun Bali', platform: 'news', publishedAt: now },
+    { id: '3', title: '647 SPBU Siaga 24 jam di Jatimbalinus selama libur Nataru', snippet: 'Pertamina Patra Niaga siap', source: 'Radar Madiun', platform: 'news', publishedAt: now },
+    { id: '4', title: 'Konsumsi BBM naik saat libur Nataru di Jatimbalinus', snippet: 'Pasokan aman', source: 'YouTube', platform: 'youtube', publishedAt: now },
+  ];
+  const res = analyzeMentions(mentions, 'Jatimbalinus', 'id', '7d');
+  assert.ok(Array.isArray(res.relatedPhrases) && res.relatedPhrases.length >= 2);
+  const phraseLower = res.relatedPhrases.map((p) => p.phrase.toLowerCase());
+  assert.ok(!phraseLower.includes('jatimbalinus'), 'Search query itself must be excluded');
+  assert.ok(
+    phraseLower.some((p) => p.includes('pertamina patra niaga')),
+    `Expected Pertamina Patra Niaga in ${phraseLower}`
+  );
+  assert.ok(
+    phraseLower.some((p) => p.includes('spbu siaga') || p.includes('libur nataru')),
+    `Expected SPBU Siaga or Libur Nataru in ${phraseLower}`
+  );
+});
+
+test('parseBlueskyPost extracts embed.external title and URL for social domain links', () => {
+  const post = {
+    uri: 'at://did:plc:123/app.bsky.feed.post/abc999',
+    cid: 'bafy123',
+    author: { handle: 'evnews.bsky.social' },
+    record: {
+      text: 'www.threads.com/share/_rfAK9...',
+      createdAt: '2026-12-22T10:00:00Z',
+    },
+    embed: {
+      external: {
+        uri: 'https://www.threads.com/share/_rfAK9yNk',
+        title: 'Electric Vehicle Fast Charging Debate on Threads',
+        description: 'Drivers share range results in cold weather.',
+      },
+    },
+  };
+  const parsed = parseBlueskyPost(post, 'en', 'threads');
+  assert.ok(parsed);
+  assert.equal(parsed.platform, 'threads');
+  assert.equal(parsed.url, 'https://www.threads.com/share/_rfAK9yNk');
+  assert.equal(parsed.title, 'Electric Vehicle Fast Charging Debate on Threads');
+  assert.ok(parsed.snippet.includes('cold weather'));
 });

@@ -10,11 +10,26 @@ import MentionFeed from './components/MentionFeed.jsx';
 import MethodologyDrawer from './components/MethodologyDrawer.jsx';
 import { PLATFORM_DISPLAY } from './components/PlatformIcon.jsx';
 
+const REFRESH_STORAGE_KEY = 'pulsescope.refreshMin';
+
+function readStoredRefreshMin() {
+  try {
+    const raw = window.localStorage.getItem(REFRESH_STORAGE_KEY);
+    if (!raw) return 0;
+    const n = Math.round(Number(raw));
+    if (Number.isFinite(n) && n >= 1 && n <= 1440) return n;
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
 export default function App() {
   const [uiLang, setUiLang] = useState('en');
   const [sourceLangMode, setSourceLangMode] = useState('auto');
   const [queryInput, setQueryInput] = useState('Electric Vehicles');
   const [activeQuery, setActiveQuery] = useState('Electric Vehicles');
+  const [previousQuery, setPreviousQuery] = useState('');
   const [range, setRange] = useState('7d');
 
   const [data, setData] = useState(null);
@@ -27,13 +42,13 @@ export default function App() {
   const [sentimentFilter, setSentimentFilter] = useState('all');
   const [feedSearch, setFeedSearch] = useState('');
 
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [refreshIntervalMin, setRefreshIntervalMin] = useState(readStoredRefreshMin);
+  const [nextRefreshSec, setNextRefreshSec] = useState(() => readStoredRefreshMin() * 60);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const abortRef = useRef(null);
   const t = useMemo(() => getTranslation(uiLang), [uiLang]);
-  const presets = TRENDING_PRESETS[uiLang] || TRENDING_PRESETS.en;
   const effectiveSourceLang = sourceLangMode === 'auto' ? uiLang : sourceLangMode;
 
   useEffect(() => {
@@ -135,19 +150,40 @@ export default function App() {
     };
   }, [runMonitor]);
 
-  // Optional 5-minute TV/LED wall auto-refresh
+  // Customizable TV/LED wall auto-refresh interval + countdown ticker
+  const handleChangeRefreshInterval = useCallback((nextMin) => {
+    const clean = Math.max(0, Math.min(1440, Math.round(Number(nextMin) || 0)));
+    setRefreshIntervalMin(clean);
+    setNextRefreshSec(clean * 60);
+    try {
+      window.localStorage.setItem(REFRESH_STORAGE_KEY, String(clean));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
   useEffect(() => {
-    if (!autoRefresh) return undefined;
-    const timer = setInterval(() => {
-      runMonitor({
-        query: activeQuery || queryInput,
-        lang: effectiveSourceLang,
-        winRange: range,
-        demo: data?.mode === 'sample',
+    if (refreshIntervalMin <= 0) {
+      setNextRefreshSec(0);
+      return undefined;
+    }
+    setNextRefreshSec(refreshIntervalMin * 60);
+    const tick = setInterval(() => {
+      setNextRefreshSec((prev) => {
+        if (prev <= 1) {
+          runMonitor({
+            query: activeQuery || queryInput,
+            lang: effectiveSourceLang,
+            winRange: range,
+            demo: data?.mode === 'sample',
+          });
+          return refreshIntervalMin * 60;
+        }
+        return prev - 1;
       });
-    }, 5 * 60 * 1000);
-    return () => clearInterval(timer);
-  }, [autoRefresh, activeQuery, queryInput, effectiveSourceLang, range, data?.mode, runMonitor]);
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [refreshIntervalMin, activeQuery, queryInput, effectiveSourceLang, range, data?.mode, runMonitor]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -164,18 +200,39 @@ export default function App() {
   const handleSubmit = (rawQuery) => {
     const q = String(rawQuery || '').trim();
     if (!q) return;
+    if (q.toLowerCase() !== activeQuery.toLowerCase()) {
+      setPreviousQuery('');
+    }
     setActiveQuery(q);
+    if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
     runMonitor({ query: q, lang: effectiveSourceLang, winRange: range });
   };
 
-  const handleSelectPreset = (topic) => {
-    setQueryInput(topic);
-    setActiveQuery(topic);
-    runMonitor({ query: topic, lang: effectiveSourceLang, winRange: range });
+  const handleSelectPhrase = (phraseText) => {
+    const q = String(phraseText || '').trim();
+    if (!q) return;
+    if (activeQuery && activeQuery.toLowerCase() !== q.toLowerCase()) {
+      setPreviousQuery(activeQuery);
+    }
+    setQueryInput(q);
+    setActiveQuery(q);
+    if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
+    runMonitor({ query: q, lang: effectiveSourceLang, winRange: range });
+  };
+
+  const handleReturnPrevious = () => {
+    if (!previousQuery) return;
+    const prev = previousQuery;
+    setPreviousQuery('');
+    setQueryInput(prev);
+    setActiveQuery(prev);
+    if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
+    runMonitor({ query: prev, lang: effectiveSourceLang, winRange: range });
   };
 
   const handleRangeChange = (nextRange) => {
     setRange(nextRange);
+    if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
     runMonitor({
       query: activeQuery || queryInput,
       lang: effectiveSourceLang,
@@ -187,6 +244,7 @@ export default function App() {
   const handleSourceLangModeChange = (nextMode) => {
     setSourceLangMode(nextMode);
     const nextLang = nextMode === 'auto' ? uiLang : nextMode;
+    if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
     runMonitor({
       query: activeQuery || queryInput,
       lang: nextLang,
@@ -197,6 +255,7 @@ export default function App() {
 
   const handleLoadSample = () => {
     const sampleQuery = TRENDING_PRESETS[effectiveSourceLang]?.[0] || activeQuery;
+    setPreviousQuery('');
     setQueryInput(sampleQuery);
     setActiveQuery(sampleQuery);
     runMonitor({ query: sampleQuery, lang: effectiveSourceLang, winRange: range, demo: true });
@@ -272,6 +331,13 @@ export default function App() {
     return list;
   }, [data, selectedPlatform, sentimentFilter, selectedTerm, selectedCellFilter, feedSearch]);
 
+  const dynamicPhrases = useMemo(() => {
+    const dp = Array.isArray(data?.relatedPhrases) ? data.relatedPhrases : [];
+    if (dp.length > 0) return dp.slice(0, 6);
+    const fallback = TRENDING_PRESETS[uiLang] || TRENDING_PRESETS.en;
+    return fallback.map((phrase) => ({ phrase, count: 0, netSentiment: 0, dominant: 'neutral', isPreset: true }));
+  }, [data, uiLang]);
+
   const activePlatformLabel = selectedPlatform
     ? selectedPlatform === 'news'
       ? t.newsPlatform
@@ -294,8 +360,9 @@ export default function App() {
         onRangeChange={handleRangeChange}
         loading={loading}
         hasData={Boolean(data)}
-        autoRefresh={autoRefresh}
-        onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
+        refreshIntervalMin={refreshIntervalMin}
+        nextRefreshSec={nextRefreshSec}
+        onChangeRefreshInterval={handleChangeRefreshInterval}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
         onLoadSample={handleLoadSample}
@@ -305,17 +372,38 @@ export default function App() {
       />
 
       <div className="tv-substrip">
-        <div className="preset-row">
-          {presets.map((topic, idx) => (
+        <div className="preset-row" id="dynamic-phrases-bar">
+          {previousQuery && (
             <button
-              key={topic}
+              id="phrase-back-btn"
+              type="button"
+              className="preset-chip preset-back"
+              onClick={handleReturnPrevious}
+              disabled={loading}
+              title={t.backToQuery}
+            >
+              ← <span dir="auto">{previousQuery}</span>
+            </button>
+          )}
+          <span className="substrip-label">{t.relatedTopicsLabel}</span>
+          {dynamicPhrases.map((item, idx) => (
+            <button
+              key={`${item.phrase}-${idx}`}
               id={`preset-chip-${idx}`}
               type="button"
-              className={`preset-chip ${activeQuery.toLowerCase() === topic.toLowerCase() ? 'active' : ''}`}
-              onClick={() => handleSelectPreset(topic)}
+              className={`preset-chip ${activeQuery.toLowerCase() === item.phrase.toLowerCase() ? 'active' : ''}`}
+              onClick={() => handleSelectPhrase(item.phrase)}
               disabled={loading}
+              title={
+                item.count > 0
+                  ? `${item.phrase} (${item.count}, ${item.netSentiment > 0 ? '+' : ''}${item.netSentiment})`
+                  : item.phrase
+              }
             >
-              {topic}
+              {!item.isPreset && (
+                <i className={`preset-dot ${item.dominant}`} aria-hidden="true" />
+              )}
+              <span dir="auto">{item.phrase}</span>
             </button>
           ))}
         </div>
