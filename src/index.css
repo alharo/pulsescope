@@ -1011,6 +1011,21 @@ a:hover {
   flex-direction: column;
 }
 
+.heatmap-body.is-treemap {
+  overflow: hidden;
+}
+
+.heat-treemap {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
 .heat-tile-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1042,6 +1057,72 @@ a:hover {
 .heat-tile.selected {
   outline: 2px solid var(--ink-primary);
   outline-offset: 1px;
+}
+
+.treemap-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.16rem;
+  padding: 0.3rem 0.42rem;
+  border-radius: 0;
+  border: 1.5px solid var(--bg-surface);
+  overflow: hidden;
+  transition: filter 110ms ease, z-index 0s;
+}
+
+.treemap-tile:hover {
+  filter: brightness(1.06);
+  z-index: 4;
+  transform: none;
+  box-shadow: none;
+}
+
+.treemap-tile.selected {
+  z-index: 6;
+  outline: 2.5px solid var(--ink-primary);
+  outline-offset: -2.5px;
+}
+
+.treemap-term {
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.treemap-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  font-weight: 700;
+  opacity: 0.88;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.treemap-sep {
+  opacity: 0.6;
+}
+
+.treemap-micro-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  display: flex;
+  background: var(--tile-micro-bg);
+  opacity: 0.9;
 }
 
 .heat-tile-top {
@@ -1590,6 +1671,9 @@ a:hover {
   .heat-tile-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-auto-rows: minmax(76px, auto);
+  }
+  .heat-treemap {
+    min-height: 300px;
   }
   .feed-scroll {
     max-height: 420px;

@@ -22,6 +22,7 @@ import {
   getMatrixCellStyle,
   getCoOccurrenceStyle,
 } from '../src/utils/heatmapColors.js';
+import { computeTermWeight, computeTreemapLayout } from '../src/utils/treemapLayout.js';
 import { TRANSLATIONS } from '../src/i18n/translations.js';
 
 test('English sentiment scoring and negation handling', () => {
@@ -296,5 +297,67 @@ test('TRANSLATIONS contains complete required keys across all 6 languages', () =
       assert.ok(TRANSLATIONS[l][k].trim().length > 0, `Empty key ${l}.${k}`);
     }
     assert.deepEqual(Object.keys(TRANSLATIONS[l]).sort(), [...enKeys].sort(), `Key mismatch in ${l}`);
+  }
+});
+
+test('treemapLayout sizes strong positive and negative scores symmetrically with zero overlap', () => {
+  assert.deepEqual(computeTreemapLayout([], 640, 320), []);
+  const single = computeTreemapLayout([{ key: 'solo', term: 'Solo', count: 5, netSentiment: 80, avgScore: 0.7 }], 640, 320);
+  assert.equal(single.length, 1);
+  assert.ok(Math.abs(single[0].w * single[0].h - 640 * 320) < 0.5);
+
+  // Symmetry check: +90 and -90 with identical count get identical weights
+  const posStrong = { key: 'growth', term: 'Growth', count: 8, netSentiment: 90, avgScore: 0.7 };
+  const negStrong = { key: 'crisis', term: 'Crisis', count: 8, netSentiment: -90, avgScore: -0.7 };
+  const posMild = { key: 'steady', term: 'Steady', count: 8, netSentiment: 20, avgScore: 0.2 };
+  const negMild = { key: 'delay', term: 'Delay', count: 8, netSentiment: -20, avgScore: -0.2 };
+  const neutral = { key: 'report', term: 'Report', count: 8, netSentiment: 0, avgScore: 0 };
+
+  assert.equal(computeTermWeight(posStrong), computeTermWeight(negStrong));
+  assert.equal(computeTermWeight(posMild), computeTermWeight(negMild));
+  assert.ok(computeTermWeight(posStrong) > computeTermWeight(posMild));
+  assert.ok(computeTermWeight(negStrong) > computeTermWeight(neutral));
+
+  const items16 = [
+    posStrong,
+    negStrong,
+    posMild,
+    negMild,
+    neutral,
+    ...Array.from({ length: 11 }, (_, i) => ({
+      key: `term${i}`,
+      term: `Term${i}`,
+      count: Math.max(1, 7 - Math.floor(i / 2)),
+      netSentiment: i % 3 === 0 ? 55 : i % 3 === 1 ? -50 : 10,
+      avgScore: i % 3 === 0 ? 0.5 : i % 3 === 1 ? -0.45 : 0.05,
+    })),
+  ];
+
+  const rects = computeTreemapLayout(items16, 640, 320);
+  assert.equal(rects.length, 16);
+
+  const byKey = Object.fromEntries(rects.map((r) => [r.item.key, r]));
+  const area = (r) => r.w * r.h;
+  assert.ok(area(byKey.growth) > area(byKey.steady) * 2, 'Strong positive box must be much larger than mild');
+  assert.ok(area(byKey.crisis) > area(byKey.delay) * 2, 'Strong negative box must be much larger than mild');
+  assert.ok(area(byKey.crisis) > area(byKey.report) * 3, 'Strong negative box must be much larger than neutral');
+  assert.ok(byKey.growth.fontSize > byKey.report.fontSize, 'High-score positive font should exceed neutral');
+  assert.ok(byKey.crisis.fontSize > byKey.report.fontSize, 'High-score negative font should exceed neutral');
+
+  const totalArea = rects.reduce((s, r) => s + area(r), 0);
+  assert.ok(Math.abs(totalArea - 640 * 320) < 0.5, `Total area ${totalArea} should match container`);
+
+  // Bounds and zero-overlap verification
+  for (let i = 0; i < rects.length; i += 1) {
+    const a = rects[i];
+    assert.ok(a.x >= -0.01 && a.y >= -0.01);
+    assert.ok(a.x + a.w <= 640.01 && a.y + a.h <= 320.01);
+    assert.ok(a.fontSize >= 10.5 && a.fontSize <= 28);
+    for (let j = i + 1; j < rects.length; j += 1) {
+      const b = rects[j];
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      assert.ok(!(ox > 0.05 && oy > 0.05), `Overlap detected between ${a.item.key} and ${b.item.key}`);
+    }
   }
 });

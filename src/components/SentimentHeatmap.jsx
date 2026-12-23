@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   getTileHeatStyle,
   getMatrixCellStyle,
   getCoOccurrenceStyle,
 } from '../utils/heatmapColors.js';
+import { computeTreemapLayout } from '../utils/treemapLayout.js';
 import { PLATFORM_DISPLAY } from './PlatformIcon.jsx';
 
 const PLATFORM_COLS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'open_social', 'news'];
@@ -21,13 +22,43 @@ export default function SentimentHeatmap({
 }) {
   const [activeTab, setActiveTab] = useState('tiles');
   const [hoveredInfo, setHoveredInfo] = useState(null);
+  const treemapRef = useRef(null);
+  const [boxSize, setBoxSize] = useState({ width: 640, height: 320 });
 
   const tileItems = useMemo(() => relatedWords.slice(0, 16), [relatedWords]);
   const matrixItems = useMemo(() => relatedWords.slice(0, 12), [relatedWords]);
 
+  useEffect(() => {
+    if (activeTab !== 'tiles' || tileItems.length === 0) return undefined;
+    const el = treemapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const updateSize = (rect) => {
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w < 40 || h < 40) return;
+      setBoxSize((prev) =>
+        Math.abs(prev.width - w) >= 2 || Math.abs(prev.height - h) >= 2
+          ? { width: w, height: h }
+          : prev
+      );
+    };
+    updateSize(el.getBoundingClientRect());
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry?.contentRect) updateSize(entry.contentRect);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeTab, tileItems.length]);
+
   const maxCount = useMemo(
     () => Math.max(1, ...tileItems.map((w) => w.count)),
     [tileItems]
+  );
+
+  const treemapRects = useMemo(
+    () => computeTreemapLayout(tileItems, boxSize.width, boxSize.height),
+    [tileItems, boxSize.width, boxSize.height]
   );
 
   const matrixMax = useMemo(() => {
@@ -119,7 +150,7 @@ export default function SentimentHeatmap({
         </div>
       </div>
 
-      <div className="heatmap-body">
+      <div className={`heatmap-body ${activeTab === 'tiles' ? 'is-treemap' : ''}`}>
         {tileItems.length === 0 ? (
           <div className="empty-state-compact">
             <p>{t.noTerms}</p>
@@ -127,10 +158,16 @@ export default function SentimentHeatmap({
         ) : (
           <>
             {activeTab === 'tiles' && (
-              <div className="heat-tile-grid" role="list">
-                {tileItems.map((item, idx) => {
+              <div className="heat-treemap" dir="ltr" role="list" ref={treemapRef}>
+                {treemapRects.map((rect, idx) => {
+                  const { item } = rect;
                   const weight = item.count / maxCount;
-                  const style = getTileHeatStyle(item.avgScore, weight, theme);
+                  const netNorm = (item.netSentiment || 0) / 100;
+                  const effectiveScore =
+                    Math.abs(netNorm) > Math.abs(item.avgScore || 0)
+                      ? (item.avgScore || 0) * 0.45 + netNorm * 0.55
+                      : item.avgScore || 0;
+                  const heatStyle = getTileHeatStyle(effectiveScore, weight, theme);
                   const isSelected = selectedTerm?.key === item.key && !selectedCellFilter;
                   const posW = item.count > 0 ? (item.positive / item.count) * 100 : 0;
                   const neuW = item.count > 0 ? (item.neutral / item.count) * 100 : 0;
@@ -142,38 +179,48 @@ export default function SentimentHeatmap({
                       key={item.key}
                       id={`heat-tile-${idx}`}
                       type="button"
-                      className={`heat-tile ${isSelected ? 'selected' : ''}`}
-                      style={style}
+                      className={`heat-tile treemap-tile ${isSelected ? 'selected' : ''}`}
+                      style={{
+                        left: `${rect.leftPct}%`,
+                        top: `${rect.topPct}%`,
+                        width: `${rect.widthPct}%`,
+                        height: `${rect.heightPct}%`,
+                        ...heatStyle,
+                      }}
+                      data-score={item.netSentiment}
+                      data-weight={Math.round(rect.weight)}
+                      title={`${item.term} (${sign}${item.netSentiment} · #${item.count}: +${item.positive} / ·${item.neutral} / -${item.negative})`}
                       onClick={() => onSelectTerm(item)}
                       onMouseEnter={() => setHoveredInfo({ type: 'tile', item })}
                       onFocus={() => setHoveredInfo({ type: 'tile', item })}
                     >
-                      <div className="heat-tile-top">
-                        <span className="heat-tile-term" dir="auto">
-                          {item.term}
-                        </span>
-                        <span className="heat-tile-count">{item.count}</span>
-                      </div>
-                      <div className="heat-tile-bottom">
-                        <div className="heat-tile-score mono">
-                          <span>
-                            {item.dominant === 'positive'
-                              ? t.positive
-                              : item.dominant === 'negative'
-                                ? t.negative
-                                : t.neutral}
-                          </span>
+                      <span
+                        className="treemap-term"
+                        dir="auto"
+                        style={{ fontSize: `${rect.fontSize}px` }}
+                      >
+                        {item.term}
+                      </span>
+                      {rect.showMeta && (
+                        <span
+                          className="treemap-meta mono"
+                          style={{ fontSize: `${rect.metaFontSize}px` }}
+                        >
                           <span className="num-bidi">
                             {sign}
                             {item.netSentiment}
                           </span>
-                        </div>
-                        <div className="heat-micro-bar" aria-hidden="true">
+                          <span className="treemap-sep">·</span>
+                          <span className="num-bidi">{item.count}</span>
+                        </span>
+                      )}
+                      {rect.showBar && (
+                        <div className="treemap-micro-bar" aria-hidden="true">
                           <div style={{ width: `${posW}%`, background: '#10b981' }} />
                           <div style={{ width: `${neuW}%`, background: 'var(--neu-main)' }} />
                           <div style={{ width: `${negW}%`, background: '#fb7185' }} />
                         </div>
-                      </div>
+                      )}
                     </button>
                   );
                 })}
