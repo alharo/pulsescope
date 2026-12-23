@@ -5,7 +5,7 @@
  */
 
 import { analyzeMentions, detectQueryLang, detectCorpusLang, normalizeLang, PLATFORMS } from './analyzer.js';
-import { fetchLiveMentions, fetchSupplementaryBingSocial, deduplicateByPriority } from './sources.js';
+import { fetchLiveMentions, fetchSupplementaryBingSocial, deduplicateByPriority, filterMentionsByRange } from './sources.js';
 import { getSampleDataset } from './sampleDatasets.js';
 
 const CORS_HEADERS = {
@@ -113,10 +113,13 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
           (p) => pSet.has(p) && !mentions.some((m) => m.platform === p)
         );
         if (missing.length > 0) {
-          const supp = await fetchSupplementaryBingSocial(rawQuery, effectiveLang, missing);
+          const supp = await fetchSupplementaryBingSocial(rawQuery, effectiveLang, missing, range);
           if (supp.mentions.length > 0) {
-            mentions = deduplicateByPriority([...mentions, ...supp.mentions]).filter((m) =>
-              pSet.has(m.platform)
+            mentions = filterMentionsByRange(
+              deduplicateByPriority([...mentions, ...supp.mentions]).filter((m) =>
+                pSet.has(m.platform)
+              ),
+              range
             );
             sourceStatus = sourceStatus.map((s) => {
               const count = mentions.filter((m) => m.platform === s.platform).length;

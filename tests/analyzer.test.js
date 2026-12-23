@@ -16,6 +16,9 @@ import {
   classifyMentionPlatform,
   parseYouTubeInitialData,
   parseBlueskyPost,
+  filterMentionsByRange,
+  getBingFreshnessQftParam,
+  matchesQueryTokens,
 } from '../shared/sources.js';
 import {
   getTileHeatStyle,
@@ -360,4 +363,57 @@ test('treemapLayout sizes strong positive and negative scores symmetrically with
       assert.ok(!(ox > 0.05 && oy > 0.05), `Overlap detected between ${a.item.key} and ${b.item.key}`);
     }
   }
+});
+
+test('filterMentionsByRange strictly drops stale and invalid items and sorts newest-first', () => {
+  const nowMs = Date.parse('2026-12-23T08:00:00Z');
+  const isoAgo = (ms) => new Date(nowMs - ms).toISOString();
+  const h = 3600 * 1000;
+  const d = 86400 * 1000;
+
+  const sample = [
+    { id: '2h', publishedAt: isoAgo(2 * h) },
+    { id: '20h', publishedAt: isoAgo(20 * h) },
+    { id: '0d', publishedAt: isoAgo(0) },
+    { id: '2d', publishedAt: isoAgo(2 * d) },
+    { id: '7d', publishedAt: isoAgo(7 * d) },
+    { id: '10d', publishedAt: isoAgo(10 * d) },
+    { id: '25d', publishedAt: isoAgo(25 * d) },
+    { id: '45d', publishedAt: isoAgo(45 * d) },
+    { id: '49d', publishedAt: isoAgo(49 * d) },
+    { id: '272d', publishedAt: isoAgo(272 * d) },
+    { id: '343d', publishedAt: isoAgo(343 * d) },
+    { id: '666d', publishedAt: isoAgo(666 * d) },
+    { id: '921d', publishedAt: isoAgo(921 * d) },
+    { id: '4744d', publishedAt: isoAgo(4744 * d) },
+    { id: 'bad', publishedAt: 'not-a-date' },
+  ];
+
+  const r24 = filterMentionsByRange(sample, '24h', nowMs).map((x) => x.id);
+  assert.deepEqual(r24, ['0d', '2h', '20h']);
+
+  const r7 = filterMentionsByRange(sample, '7d', nowMs).map((x) => x.id);
+  assert.deepEqual(r7, ['0d', '2h', '20h', '2d', '7d']);
+
+  const r30 = filterMentionsByRange(sample, '30d', nowMs).map((x) => x.id);
+  assert.deepEqual(r30, ['0d', '2h', '20h', '2d', '7d', '10d', '25d']);
+});
+
+test('getBingFreshnessQftParam and matchesQueryTokens enforce freshness params and relevance', () => {
+  assert.equal(getBingFreshnessQftParam('24h'), 'interval%3D%227%22+sortbydate%3D%221%22');
+  assert.equal(getBingFreshnessQftParam('7d'), 'interval%3D%228%22+sortbydate%3D%221%22');
+  assert.equal(getBingFreshnessQftParam('30d'), 'interval%3D%229%22+sortbydate%3D%221%22');
+
+  assert.equal(
+    matchesQueryTokens({ title: 'Viral Ojol Dapat Motor Baru dari Program MyPertamina', snippet: '' }, 'Pertamina'),
+    true
+  );
+  assert.equal(
+    matchesQueryTokens({ title: 'Electric vehicle battery demand climbs sharply', snippet: '' }, 'Electric Vehicles'),
+    true
+  );
+  assert.equal(
+    matchesQueryTokens({ title: 'TikTok Indonesia Siap Pungut PPh 22 Afiliator 0,5%', snippet: 'DJP menegaskan komisi afiliator' }, 'Pertamina'),
+    false
+  );
 });

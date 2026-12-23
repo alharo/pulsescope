@@ -454,6 +454,85 @@ function getRangeCutoffMs(range) {
   return now - 7 * 86400 * 1000;
 }
 
+function getRangeMaxAgeMs(range) {
+  if (range === '24h') return 36 * 3600 * 1000;
+  if (range === '30d') return 32 * 86400 * 1000;
+  return 8 * 86400 * 1000;
+}
+
+/**
+ * Strictly keep mentions whose publishedAt falls inside the selected time window
+ * (with small rounding slack for RSS/UTC skew) and sort newest-first.
+ */
+export function filterMentionsByRange(items, range = '7d', nowMs = Date.now()) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const minTs = nowMs - getRangeMaxAgeMs(range);
+  const maxTs = nowMs + 24 * 3600 * 1000;
+  return items
+    .filter((item) => {
+      const ts = Date.parse(item?.publishedAt);
+      return Number.isFinite(ts) && ts >= minTs && ts <= maxTs;
+    })
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+}
+
+/**
+ * Build Bing News RSS `qft` freshness parameter keeping the literal `+` separator.
+ */
+export function getBingFreshnessQftParam(range = '7d') {
+  if (range === '24h') return 'interval%3D%227%22+sortbydate%3D%221%22';
+  if (range === '30d') return 'interval%3D%229%22+sortbydate%3D%221%22';
+  return 'interval%3D%228%22+sortbydate%3D%221%22';
+}
+
+function getSerperTbs(range) {
+  if (range === '24h') return 'qdr:d';
+  if (range === '30d') return 'qdr:m';
+  return 'qdr:w';
+}
+
+function getBraveFreshness(range) {
+  if (range === '24h') return 'pd';
+  if (range === '30d') return 'pm';
+  return 'pw';
+}
+
+/**
+ * Check whether an RSS item genuinely mentions the searched query tokens
+ * (guards against Bing News soft-matching off-topic social articles).
+ */
+export function matchesQueryTokens(item, query) {
+  const haystack = `${item?.title || ''} ${item?.snippet || ''} ${item?.url || ''}`.toLowerCase();
+  const rawQuery = String(query || '').toLowerCase().trim();
+  if (!rawQuery) return true;
+  const compactQuery = rawQuery.replace(/[\s\-_#+"']+/g, '');
+  const parts = rawQuery.match(/[\p{L}\p{N}]+/gu) || [];
+  let tokens = parts.filter((tok) => {
+    const isNonLatin = /[^\u0000-\u024F]/.test(tok);
+    return isNonLatin ? tok.length >= 2 : tok.length >= 3;
+  });
+  if (tokens.length === 0) {
+    tokens = parts.filter((tok) => tok.length >= 2);
+  }
+  if (tokens.length === 0) return true;
+
+  if (tokens.length >= 2 && compactQuery.length >= 4 && haystack.includes(compactQuery)) {
+    return true;
+  }
+
+  let matched = 0;
+  for (const tok of tokens) {
+    const isLatin = /^[\u0000-\u024F]+$/.test(tok);
+    if (
+      haystack.includes(tok) ||
+      (isLatin && tok.length >= 5 && tok.endsWith('s') && haystack.includes(tok.slice(0, -1)))
+    ) {
+      matched += 1;
+    }
+  }
+  return tokens.length <= 1 ? matched >= 1 : matched >= Math.ceil(tokens.length / 2);
+}
+
 function buildMastodonTag(query) {
   const compact = String(query || '')
     .trim()
@@ -483,7 +562,7 @@ async function fetchYouTubeDirect(query, lang, range) {
   let items = await fetchPage(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=${sp}`
   );
-  // Fallback without time filter so local/niche keywords (e.g. Jatimbalinus) return full results
+  // Fallback without time filter so local/niche keywords return recent matches not surfaced by sp
   if (items.length < 4) {
     const wider = await fetchPage(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
@@ -494,16 +573,18 @@ async function fetchYouTubeDirect(query, lang, range) {
       if (items.length >= 16) break;
     }
   }
-  return items;
+  return filterMentionsByRange(items, range);
 }
 
-async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 10, textKeyword = '') {
+async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 10, textKeyword = '', range = '7d') {
+  const sinceIso = new Date(getRangeCutoffMs(range)).toISOString();
   const results = [];
   const seen = new Set();
   const addPost = (p, forced) => {
     const parsed = parseBlueskyPost(p, lang, forced);
     if (!parsed) return;
     if (forced === null && parsed.platform !== platformKey) return;
+    if (filterMentionsByRange([parsed], range).length === 0) return;
     const key = parsed.title.toLowerCase().slice(0, 60);
     if (seen.has(key)) return;
     seen.add(key);
@@ -511,7 +592,9 @@ async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 1
   };
 
   for (const dom of domains) {
-    const url = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}&domain=${encodeURIComponent(dom)}&limit=${limit}`;
+    const url =
+      `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}` +
+      `&domain=${encodeURIComponent(dom)}&sort=latest&since=${encodeURIComponent(sinceIso)}&limit=${limit}`;
     const text = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/json' });
     const data = JSON.parse(text);
     const posts = Array.isArray(data?.posts) ? data.posts : [];
@@ -525,7 +608,9 @@ async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 1
   // Fallback text search on Bluesky (strictly verified against platformKey) when domain links are sparse
   if (results.length < 2 && textKeyword) {
     try {
-      const fbUrl = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(`${query} ${textKeyword}`)}&limit=${limit}`;
+      const fbUrl =
+        `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(`${query} ${textKeyword}`)}` +
+        `&sort=latest&since=${encodeURIComponent(sinceIso)}&limit=${limit}`;
       const text = await fetchWithTimeout(fbUrl, { timeoutMs: 3200, accept: 'application/json' });
       const data = JSON.parse(text);
       const posts = Array.isArray(data?.posts) ? data.posts : [];
@@ -538,21 +623,26 @@ async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 1
     }
   }
 
-  return results;
+  return filterMentionsByRange(results, range);
 }
 
-async function fetchBlueskyGeneral(query, lang) {
-  const url = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}&limit=18`;
+async function fetchBlueskyGeneral(query, lang, range = '7d') {
+  const sinceIso = new Date(getRangeCutoffMs(range)).toISOString();
+  const url =
+    `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}` +
+    `&sort=latest&since=${encodeURIComponent(sinceIso)}&limit=18`;
   const text = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/json' });
   const data = JSON.parse(text);
   const posts = Array.isArray(data?.posts) ? data.posts : [];
-  return posts.map((p) => parseBlueskyPost(p, lang, null)).filter(Boolean).slice(0, 16);
+  const parsed = posts.map((p) => parseBlueskyPost(p, lang, null)).filter(Boolean);
+  return filterMentionsByRange(parsed, range).slice(0, 16);
 }
 
-async function fetchBingNewsMain(query, lang) {
+async function fetchBingNewsMain(query, lang, range = '7d') {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
+  const qft = getBingFreshnessQftParam(range);
   const tryFetch = async (mkt) => {
-    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&mkt=${mkt}`;
+    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&mkt=${mkt}&qft=${qft}`;
     const xml = await fetchWithTimeout(url, { timeoutMs: 4200, accept: 'application/xml,text/xml,*/*' });
     return parseRssItems(xml, { sourceFallback: 'Bing News', stripGoogleSuffix: false });
   };
@@ -560,7 +650,7 @@ async function fetchBingNewsMain(query, lang) {
   if (parsed.length === 0 && loc.mkt !== 'en-US') {
     parsed = await tryFetch('en-US');
   }
-  return parsed.slice(0, 14).map((item, i) => {
+  return filterMentionsByRange(parsed, range).slice(0, 14).map((item, i) => {
     const classified = classifyMentionPlatform(item);
     return {
       ...item,
@@ -581,8 +671,9 @@ function getBingPlatformTerms(platformKey, lang) {
   return [PLATFORM_META[platformKey]?.name || platformKey];
 }
 
-async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTerms) {
+async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTerms, range = '7d') {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
+  const qft = getBingFreshnessQftParam(range);
   const terms = Array.isArray(platformTerms)
     ? platformTerms
     : platformTerms
@@ -593,11 +684,13 @@ async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTer
 
   const queryOne = async (term, mkt) => {
     const qExpr = `${query} "${term}"`;
-    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(qExpr)}&format=rss&mkt=${mkt}`;
+    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(qExpr)}&format=rss&mkt=${mkt}&qft=${qft}`;
     const xml = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/xml,text/xml,*/*' });
     const parsed = parseRssItems(xml, { sourceFallback: term, stripGoogleSuffix: false });
-    // Strictly keep items that genuinely reference the requested platform (avoid Bing soft-match false positives)
+    // Strictly keep recent items that genuinely mention both the query and the requested platform
     for (const item of parsed) {
+      if (filterMentionsByRange([item], range).length === 0) continue;
+      if (!matchesQueryTokens(item, query)) continue;
       if (classifyMentionPlatform(item) !== platformKey) continue;
       const key = item.title.toLowerCase().slice(0, 60);
       if (seen.has(key)) continue;
@@ -631,7 +724,7 @@ async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTer
     }
   }
 
-  return matched.slice(0, 8);
+  return filterMentionsByRange(matched, range).slice(0, 8);
 }
 
 async function fetchHackerNews(query, range) {
@@ -672,19 +765,15 @@ async function fetchHackerNews(query, range) {
 }
 
 async function fetchLemmy(query, range) {
-  const cutoffMs = getRangeCutoffMs(range);
   const url = `https://lemmy.world/api/v3/search?q=${encodeURIComponent(query)}&type_=Posts&sort=New&limit=12`;
   const text = await fetchWithTimeout(url, { timeoutMs: 3500, accept: 'application/json' });
   const data = JSON.parse(text);
   const posts = Array.isArray(data?.posts) ? data.posts : [];
-  return posts
+  const parsed = posts
     .map((entry, i) => {
       const p = entry?.post;
       if (!p?.name) return null;
       const pubDate = p.published ? new Date(p.published) : new Date();
-      if (Number.isFinite(pubDate.getTime()) && pubDate.getTime() < cutoffMs - 7 * 86400 * 1000) {
-        return null;
-      }
       const title = stripHtml(p.name);
       const snippet = stripHtml(p.body || '').slice(0, 220);
       const itemUrl = p.ap_id || p.url || `https://lemmy.world/post/${p.id}`;
@@ -703,18 +792,18 @@ async function fetchLemmy(query, range) {
         lang: 'en',
       };
     })
-    .filter(Boolean)
-    .slice(0, 10);
+    .filter(Boolean);
+  return filterMentionsByRange(parsed, range).slice(0, 10);
 }
 
-async function fetchMastodon(query, lang) {
+async function fetchMastodon(query, lang, range = '7d') {
   const tag = buildMastodonTag(query);
   if (!tag) return [];
   const url = `https://mastodon.social/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=12`;
   const text = await fetchWithTimeout(url, { timeoutMs: 3500, accept: 'application/json' });
   const statuses = JSON.parse(text);
   if (!Array.isArray(statuses)) return [];
-  return statuses
+  const parsed = statuses
     .map((st, i) => {
       const content = stripHtml(st?.content || '');
       if (!content || content.length < 18) return null;
@@ -735,35 +824,54 @@ async function fetchMastodon(query, lang) {
         lang: st.language || lang,
       };
     })
-    .filter(Boolean)
-    .slice(0, 10);
+    .filter(Boolean);
+  return filterMentionsByRange(parsed, range).slice(0, 10);
 }
 
-async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey) {
+function parseFlexibleDateToIso(rawDate) {
+  if (!rawDate) return new Date().toISOString();
+  const parsed = Date.parse(rawDate);
+  if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
+  if (/\d/.test(String(rawDate))) return parseRelativeTimeToIso(rawDate);
+  return new Date().toISOString();
+}
+
+async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range = '7d') {
   const text = await fetchWithTimeout('https://google.serper.dev/search', {
     method: 'POST',
     timeoutMs: 4000,
     accept: 'application/json',
     extraHeaders: { 'X-API-KEY': apiKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ q: `${siteExpr} ${query}`, num: 10, gl: (LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).gl.toLowerCase() }),
+    body: JSON.stringify({
+      q: `${siteExpr} ${query}`,
+      num: 10,
+      tbs: getSerperTbs(range),
+      gl: (LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).gl.toLowerCase(),
+    }),
   });
   const data = JSON.parse(text);
   const organic = Array.isArray(data?.organic) ? data.organic : [];
-  return organic.map((it, i) => ({
-    id: `serp-${platformKey}-${i + 1}`,
-    title: stripHtml(it.title || ''),
-    snippet: stripHtml(it.snippet || '').slice(0, 220),
-    url: it.link || '',
-    source: PLATFORM_META[platformKey].name,
-    platform: platformKey,
-    channel: 'social',
-    publishedAt: it.date ? new Date(it.date).toISOString() : new Date().toISOString(),
-    lang,
-  })).filter((x) => x.title);
+  const items = organic
+    .map((it, i) => ({
+      id: `serp-${platformKey}-${i + 1}`,
+      title: stripHtml(it.title || ''),
+      snippet: stripHtml(it.snippet || '').slice(0, 220),
+      url: it.link || '',
+      source: PLATFORM_META[platformKey].name,
+      platform: platformKey,
+      channel: 'social',
+      publishedAt: parseFlexibleDateToIso(it.date),
+      lang,
+    }))
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
 }
 
-async function fetchBraveSite(query, lang, siteExpr, platformKey, apiKey) {
-  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(`${siteExpr} ${query}`)}&count=10`;
+async function fetchBraveSite(query, lang, siteExpr, platformKey, apiKey, range = '7d') {
+  const freshness = getBraveFreshness(range);
+  const url =
+    `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(`${siteExpr} ${query}`)}` +
+    `&count=10&freshness=${freshness}`;
   const text = await fetchWithTimeout(url, {
     timeoutMs: 4000,
     accept: 'application/json',
@@ -771,29 +879,32 @@ async function fetchBraveSite(query, lang, siteExpr, platformKey, apiKey) {
   });
   const data = JSON.parse(text);
   const results = Array.isArray(data?.web?.results) ? data.web.results : [];
-  return results.map((it, i) => ({
-    id: `brave-${platformKey}-${i + 1}`,
-    title: stripHtml(it.title || ''),
-    snippet: stripHtml(it.description || '').slice(0, 220),
-    url: it.url || '',
-    source: PLATFORM_META[platformKey].name,
-    platform: platformKey,
-    channel: 'social',
-    publishedAt: new Date().toISOString(),
-    lang,
-  })).filter((x) => x.title);
+  const items = results
+    .map((it, i) => ({
+      id: `brave-${platformKey}-${i + 1}`,
+      title: stripHtml(it.title || ''),
+      snippet: stripHtml(it.description || '').slice(0, 220),
+      url: it.url || '',
+      source: PLATFORM_META[platformKey].name,
+      platform: platformKey,
+      channel: 'social',
+      publishedAt: parseFlexibleDateToIso(it.page_age || it.age),
+      lang,
+    }))
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
 }
 
-async function fetchGoogleNewsOpportunistic(queryExpr, lang, limit, idPrefix) {
+async function fetchGoogleNewsOpportunistic(queryExpr, lang, limit, idPrefix, range = '7d') {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(queryExpr)}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
   const xml = await fetchWithTimeout(url, {
     timeoutMs: 2500,
-    accept: 'application/xml,text/xml,*/*',
+    accept: 'application/rss+xml, application/xml, text/xml, */*',
     acceptLang: loc.acceptLang,
   });
   const parsed = parseRssItems(xml, { sourceFallback: 'News', stripGoogleSuffix: true });
-  return parsed.slice(0, limit).map((item, i) => {
+  return filterMentionsByRange(parsed, range).slice(0, limit).map((item, i) => {
     const plat = classifyMentionPlatform(item);
     return {
       ...item,
@@ -806,19 +917,20 @@ async function fetchGoogleNewsOpportunistic(queryExpr, lang, limit, idPrefix) {
   });
 }
 
-async function fetchGoogleNewsSite(query, lang, domain, platformKey, timeoutMs = 1800) {
+async function fetchGoogleNewsSite(query, lang, domain, platformKey, range = '7d', timeoutMs = 2500) {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${domain} ${query}`)}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
+  const whenToken = getGoogleWhenToken(range);
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${domain} ${query} when:${whenToken}`)}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
   const xml = await fetchWithTimeout(url, {
     timeoutMs,
-    accept: 'application/xml,text/xml,*/*',
+    accept: 'application/rss+xml, application/xml, text/xml, */*',
     acceptLang: loc.acceptLang,
   });
   const parsed = parseRssItems(xml, {
     sourceFallback: PLATFORM_META[platformKey].name,
     stripGoogleSuffix: true,
   });
-  return parsed.slice(0, 10).map((item, i) => ({
+  return filterMentionsByRange(parsed, range).slice(0, 10).map((item, i) => ({
     ...item,
     id: `gnsite-${platformKey}-${i + 1}`,
     platform: platformKey,
@@ -830,7 +942,7 @@ async function fetchGoogleNewsSite(query, lang, domain, platformKey, timeoutMs =
 
 /**
  * Deduplicate mentions globally by normalized title, preserving highest-priority attribution:
- * 6 specific social platforms > open_social > news.
+ * 6 specific social platforms > open_social > news, breaking ties newest-first.
  */
 export function deduplicateByPriority(items) {
   const priority = {
@@ -843,9 +955,11 @@ export function deduplicateByPriority(items) {
     open_social: 2,
     news: 3,
   };
-  const sorted = [...items].sort(
-    (a, b) => (priority[a.platform] || 9) - (priority[b.platform] || 9)
-  );
+  const sorted = [...items].sort((a, b) => {
+    const pDiff = (priority[a.platform] || 9) - (priority[b.platform] || 9);
+    if (pDiff !== 0) return pDiff;
+    return (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0);
+  });
   const seen = new Set();
   const unique = [];
   for (const item of sorted) {
@@ -864,7 +978,7 @@ export function deduplicateByPriority(items) {
  * Run a fast supplementary Bing News quoted-platform pass for missing social platforms
  * when Auto corpus-language detection discovers the corpus language differs from initialLang.
  */
-export async function fetchSupplementaryBingSocial(query, lang = 'id', missingPlatforms = []) {
+export async function fetchSupplementaryBingSocial(query, lang = 'id', missingPlatforms = [], range = '7d') {
   const normLang = normalizeLang(lang);
   const targets = missingPlatforms.filter((p) =>
     ['instagram', 'threads', 'x', 'reddit', 'tiktok'].includes(p)
@@ -874,7 +988,7 @@ export async function fetchSupplementaryBingSocial(query, lang = 'id', missingPl
   const tasks = targets.map((p) => ({
     id: `bing-supp-${p}`,
     label: `Bing Supp ${PLATFORM_META[p].name}`,
-    run: () => fetchBingNewsQuotedPlatform(query, normLang, p, getBingPlatformTerms(p, normLang)),
+    run: () => fetchBingNewsQuotedPlatform(query, normLang, p, getBingPlatformTerms(p, normLang), range),
   }));
 
   const settled = await runWithConcurrency(tasks, 4);
@@ -897,7 +1011,7 @@ export async function fetchSupplementaryBingSocial(query, lang = 'id', missingPl
       });
     }
   }
-  return { mentions, providerStatus };
+  return { mentions: filterMentionsByRange(mentions, range), providerStatus };
 }
 
 /**
@@ -918,21 +1032,21 @@ export async function fetchLiveMentions({
 
   const tasks = [
     { id: 'youtube-direct', label: 'YouTube Search', run: () => fetchYouTubeDirect(query, normLang, range) },
-    { id: 'bsky-instagram', label: 'Bluesky IG', run: () => fetchBlueskyByDomain(query, normLang, ['instagram.com'], 'instagram', 10, 'instagram') },
-    { id: 'bsky-threads', label: 'Bluesky Threads', run: () => fetchBlueskyByDomain(query, normLang, ['threads.com', 'threads.net'], 'threads', 10, 'threads') },
-    { id: 'bsky-x', label: 'Bluesky X', run: () => fetchBlueskyByDomain(query, normLang, ['x.com', 'twitter.com'], 'x', 10, 'twitter') },
-    { id: 'bsky-reddit', label: 'Bluesky Reddit', run: () => fetchBlueskyByDomain(query, normLang, ['reddit.com'], 'reddit', 10, 'reddit') },
-    { id: 'bsky-tiktok', label: 'Bluesky TikTok', run: () => fetchBlueskyByDomain(query, normLang, ['tiktok.com'], 'tiktok', 10, 'tiktok') },
-    { id: 'bluesky', label: 'Bluesky', run: () => fetchBlueskyGeneral(query, normLang) },
-    { id: 'bing-news', label: 'Bing News', run: () => fetchBingNewsMain(query, normLang) },
-    { id: 'bing-instagram', label: 'Bing IG', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'instagram', getBingPlatformTerms('instagram', normLang)) },
-    { id: 'bing-threads', label: 'Bing Threads', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'threads', getBingPlatformTerms('threads', normLang)) },
-    { id: 'bing-twitter', label: 'Bing X', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'x', getBingPlatformTerms('x', normLang)) },
-    { id: 'bing-reddit', label: 'Bing Reddit', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'reddit', getBingPlatformTerms('reddit', normLang)) },
-    { id: 'bing-tiktok', label: 'Bing TikTok', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'tiktok', getBingPlatformTerms('tiktok', normLang)) },
+    { id: 'bsky-instagram', label: 'Bluesky IG', run: () => fetchBlueskyByDomain(query, normLang, ['instagram.com'], 'instagram', 10, 'instagram', range) },
+    { id: 'bsky-threads', label: 'Bluesky Threads', run: () => fetchBlueskyByDomain(query, normLang, ['threads.com', 'threads.net'], 'threads', 10, 'threads', range) },
+    { id: 'bsky-x', label: 'Bluesky X', run: () => fetchBlueskyByDomain(query, normLang, ['x.com', 'twitter.com'], 'x', 10, 'twitter', range) },
+    { id: 'bsky-reddit', label: 'Bluesky Reddit', run: () => fetchBlueskyByDomain(query, normLang, ['reddit.com'], 'reddit', 10, 'reddit', range) },
+    { id: 'bsky-tiktok', label: 'Bluesky TikTok', run: () => fetchBlueskyByDomain(query, normLang, ['tiktok.com'], 'tiktok', 10, 'tiktok', range) },
+    { id: 'bluesky', label: 'Bluesky', run: () => fetchBlueskyGeneral(query, normLang, range) },
+    { id: 'bing-news', label: 'Bing News', run: () => fetchBingNewsMain(query, normLang, range) },
+    { id: 'bing-instagram', label: 'Bing IG', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'instagram', getBingPlatformTerms('instagram', normLang), range) },
+    { id: 'bing-threads', label: 'Bing Threads', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'threads', getBingPlatformTerms('threads', normLang), range) },
+    { id: 'bing-twitter', label: 'Bing X', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'x', getBingPlatformTerms('x', normLang), range) },
+    { id: 'bing-reddit', label: 'Bing Reddit', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'reddit', getBingPlatformTerms('reddit', normLang), range) },
+    { id: 'bing-tiktok', label: 'Bing TikTok', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'tiktok', getBingPlatformTerms('tiktok', normLang), range) },
     { id: 'hn', label: 'Hacker News', run: () => fetchHackerNews(query, range) },
     { id: 'lemmy', label: 'Lemmy', run: () => fetchLemmy(query, range) },
-    { id: 'mastodon', label: 'Mastodon', run: () => fetchMastodon(query, normLang) },
+    { id: 'mastodon', label: 'Mastodon', run: () => fetchMastodon(query, normLang, range) },
   ];
 
   // Optional direct search API keys (when configured in Cloudflare Pages Environment Variables)
@@ -948,7 +1062,7 @@ export async function fetchLiveMentions({
       tasks.push({
         id: `serper-${s.key}`,
         label: `Serper ${PLATFORM_META[s.key].name}`,
-        run: () => fetchSerperSite(query, normLang, s.site, s.key, env.SERPER_API_KEY),
+        run: () => fetchSerperSite(query, normLang, s.site, s.key, env.SERPER_API_KEY, range),
       });
     }
   } else if (env?.BRAVE_API_KEY) {
@@ -956,7 +1070,7 @@ export async function fetchLiveMentions({
       tasks.push({
         id: `brave-${s.key}`,
         label: `Brave ${PLATFORM_META[s.key].name}`,
-        run: () => fetchBraveSite(query, normLang, s.site, s.key, env.BRAVE_API_KEY),
+        run: () => fetchBraveSite(query, normLang, s.site, s.key, env.BRAVE_API_KEY, range),
       });
     }
   }
@@ -971,13 +1085,14 @@ export async function fetchLiveMentions({
           `${query} (Instagram OR Threads OR Twitter OR Reddit OR TikTok) when:${whenToken}`,
           normLang,
           20,
-          'gns'
+          'gns',
+          range
         ),
     });
     tasks.push({
       id: 'gn-news',
       label: 'Google News',
-      run: () => fetchGoogleNewsOpportunistic(`${query} when:${whenToken}`, normLang, 18, 'gn'),
+      run: () => fetchGoogleNewsOpportunistic(`${query} when:${whenToken}`, normLang, 18, 'gn', range),
     });
   }
 
@@ -1005,13 +1120,23 @@ export async function fetchLiveMentions({
     }
   }
 
-  let deduped = deduplicateByPriority(collected).filter((m) => allowed.has(m.platform));
-
-  // Phase 2: Opportunistic Google News site: canary for missing social platforms (stops fast if blocked)
-  const missingSocial = ['instagram', 'threads', 'x', 'reddit', 'tiktok'].filter(
-    (p) => allowed.has(p) && !deduped.some((m) => m.platform === p)
+  let deduped = filterMentionsByRange(
+    deduplicateByPriority(collected).filter((m) => allowed.has(m.platform)),
+    range
   );
-  if (missingSocial.length > 0 && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
+
+  // Phase 2: Opportunistic Google News site: canary for sparse social platforms (< 3 fresh items)
+  const sparseSocial = ['instagram', 'threads', 'x', 'reddit', 'tiktok']
+    .filter((p) => allowed.has(p))
+    .map((p) => ({
+      platform: p,
+      count: deduped.filter((m) => m.platform === p).length,
+    }))
+    .filter((x) => x.count < 3)
+    .sort((a, b) => a.count - b.count)
+    .map((x) => x.platform);
+
+  if (sparseSocial.length > 0 && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
     const domainMap = {
       instagram: 'instagram.com',
       threads: 'threads.com',
@@ -1019,10 +1144,10 @@ export async function fetchLiveMentions({
       reddit: 'reddit.com',
       tiktok: 'tiktok.com',
     };
-    const firstPlat = missingSocial[0];
+    const firstPlat = sparseSocial[0];
     let canaryOk = false;
     try {
-      const canaryItems = await fetchGoogleNewsSite(query, normLang, domainMap[firstPlat], firstPlat, 1800);
+      const canaryItems = await fetchGoogleNewsSite(query, normLang, domainMap[firstPlat], firstPlat, range, 2500);
       canaryOk = true;
       if (canaryItems.length > 0) collected.push(...canaryItems);
       providerStatus.push({
@@ -1041,13 +1166,14 @@ export async function fetchLiveMentions({
       });
     }
 
-    if (canaryOk && missingSocial.length > 1) {
-      const restTasks = missingSocial.slice(1).map((p) => ({
+    if (canaryOk && sparseSocial.length > 1) {
+      const restTasks = sparseSocial.slice(1).map((p) => ({
         id: `gn-site-${p}`,
         label: `Google News ${PLATFORM_META[p].name}`,
-        run: () => fetchGoogleNewsSite(query, normLang, domainMap[p], p, 2200),
+        run: () => fetchGoogleNewsSite(query, normLang, domainMap[p], p, range, 2800),
       }));
-      const restSettled = await runWithConcurrency(restTasks, 4);
+      // Limit concurrency to 2 to avoid Google News RSS 429 burst throttling
+      const restSettled = await runWithConcurrency(restTasks, 2);
       for (let i = 0; i < restTasks.length; i++) {
         const t = restTasks[i];
         const res = restSettled[i];
@@ -1067,7 +1193,10 @@ export async function fetchLiveMentions({
       }
     }
     if (canaryOk) {
-      deduped = deduplicateByPriority(collected).filter((m) => allowed.has(m.platform));
+      deduped = filterMentionsByRange(
+        deduplicateByPriority(collected).filter((m) => allowed.has(m.platform)),
+        range
+      );
     }
   }
 
