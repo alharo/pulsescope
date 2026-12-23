@@ -425,11 +425,26 @@ export function analyzeSentiment(text, lang = 'en') {
     'only', 'just', 'merely', 'simply',
     'solo', 'solamente', 'unicamente',
   ]);
+  const RELIEF_ACTION_CUES = new Set([
+    'bantu', 'membantu', 'bantuan', 'salurkan', 'menyalurkan', 'donasi',
+    'kemanusiaan', 'kepedulian', 'peduli', 'santunan', 'pemulihan', 'meringankan',
+    'tanggap', 'sigap', 'evakuasi',
+    'aid', 'relief', 'donate', 'donation', 'humanitarian', 'rescue', 'charity',
+  ]);
+  const NATURAL_DISASTER_CONTEXT = new Set([
+    'banjir', 'bencana', 'gempa', 'longsor', 'musibah', 'tsunami', 'badai',
+    'kekeringan', 'erupsi', 'korban', 'terdampak', 'darurat', 'pengungsi',
+    'flood', 'floods', 'flooding', 'disaster', 'earthquake', 'storm',
+    'hurricane', 'wildfire', 'drought', 'victims', 'emergency',
+  ]);
+  const hasReliefContext = words.some((w) => RELIEF_ACTION_CUES.has(w));
 
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     const weight = lookupWeight(word, normLang);
     if (!weight) continue;
+    // In disaster-relief / CSR coverage, natural-disaster nouns describe the context being helped, not brand fault.
+    if (hasReliefContext && weight < 0 && NATURAL_DISASTER_CONTEXT.has(word)) continue;
 
     // 2-token negation & intensifier lookback window
     const prev1 = i >= 1 ? words[i - 1] : '';

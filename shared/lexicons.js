@@ -141,6 +141,9 @@ export const SENTIMENT_LEXICONS = {
       rekomendasi: 1.9, cocok: 1.6, terbantu: 2, permudah: 1.9,
       beasiswa: 2.1, siaga: 1.6, siagakan: 1.7, pastikan: 1.4, peduli: 1.9,
       hadiah: 2, stimulus: 1.8, perkuat: 1.9, prima: 2, salurkan: 1.5, distribusi: 0.6,
+      bantu: 1.8, membantu: 1.8, menyalurkan: 1.6, kemanusiaan: 1.8, kepedulian: 2,
+      meringankan: 1.9, donasi: 1.8, santunan: 1.8, tanggap: 1.6, sigap: 1.9,
+      bersinergi: 1.8, berkontribusi: 1.7, kontribusi: 1.5, syukur: 1.9, berprestasi: 2.3,
       // Indonesian social slang
       keren: 2.5, mantap: 2.6, gokil: 2.3, cuan: 2.6, kece: 2.3,
       top: 1.8, asik: 2.1, asyik: 2.1, oke: 1.5, ok: 1.2,

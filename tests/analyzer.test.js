@@ -499,3 +499,42 @@ test('additive idioms like "tak hanya" and "not only" do not flip positive words
   assert.equal(enRes.mentions[0].sentiment, 'positive');
   assert.equal(enRes.mentions[1].sentiment, 'negative');
 });
+
+test('disaster-relief CSR articles score positive while real crises and corruption stay negative', () => {
+  const nowIso = new Date().toISOString();
+  const res = analyzeMentions(
+    [
+      {
+        id: 'csr1',
+        title: 'Pertamina Salurkan Bantuan Pangan untuk 830 Warga Terdampak Banjir di Sidoarjo',
+        snippet: 'Pertamina Patra Niaga menyalurkan bantuan kemanusiaan untuk warga terdampak banjir',
+        platform: 'news',
+        channel: 'news',
+        publishedAt: nowIso,
+      },
+      {
+        id: 'csr2',
+        title: 'Pertamina Patra Niaga Bantu Warga Terdampak Banjir Sidoarjo',
+        snippet: 'Pertamina Patra Niaga bantu warga Desa Kemantren, Sidoarjo, terdampak banjir 20-21 Des 2026 dengan makanan dan air, dukung pemulihan bencana',
+        platform: 'news',
+        channel: 'news',
+        publishedAt: nowIso,
+      },
+      {
+        id: 'crisis1',
+        title: 'Korupsi dan skandal bantuan bencana picu protes warga',
+        snippet: 'Kerugian negara melonjak akibat dugaan korupsi',
+        platform: 'news',
+        channel: 'news',
+        publishedAt: nowIso,
+      },
+    ],
+    'Pertamina',
+    'id',
+    '7d'
+  );
+  const byId = Object.fromEntries(res.mentions.map((m) => [m.id, m]));
+  assert.equal(byId.csr1.sentiment, 'positive');
+  assert.equal(byId.csr2.sentiment, 'positive');
+  assert.equal(byId.crisis1.sentiment, 'negative');
+});
