@@ -11,6 +11,7 @@ import MethodologyDrawer from './components/MethodologyDrawer.jsx';
 import { PLATFORM_DISPLAY } from './components/PlatformIcon.jsx';
 
 const REFRESH_STORAGE_KEY = 'pulsescope.refreshMin';
+const THEME_STORAGE_KEY = 'pulsescope.theme';
 
 function readStoredRefreshMin() {
   try {
@@ -21,6 +22,24 @@ function readStoredRefreshMin() {
     return 0;
   } catch {
     return 0;
+  }
+}
+
+function readStoredTheme() {
+  try {
+    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+    return 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function readSystemDark() {
+  try {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  } catch {
+    return false;
   }
 }
 
@@ -44,12 +63,42 @@ export default function App() {
 
   const [refreshIntervalMin, setRefreshIntervalMin] = useState(readStoredRefreshMin);
   const [nextRefreshSec, setNextRefreshSec] = useState(() => readStoredRefreshMin() * 60);
+  const [themePreference, setThemePreference] = useState(readStoredTheme);
+  const [systemDark, setSystemDark] = useState(readSystemDark);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const abortRef = useRef(null);
   const t = useMemo(() => getTranslation(uiLang), [uiLang]);
   const effectiveSourceLang = sourceLangMode === 'auto' ? uiLang : sourceLangMode;
+  const resolvedTheme = themePreference === 'system' ? (systemDark ? 'dark' : 'light') : themePreference;
+
+  useEffect(() => {
+    if (!window.matchMedia) return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e) => setSystemDark(Boolean(e.matches));
+    setSystemDark(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', resolvedTheme === 'dark' ? '#0B111B' : '#F6F5F0');
+    }
+  }, [resolvedTheme]);
+
+  const handleChangeTheme = useCallback((nextPref) => {
+    const clean = nextPref === 'dark' || nextPref === 'system' ? nextPref : 'light';
+    setThemePreference(clean);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, clean);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   useEffect(() => {
     const meta = LANGUAGE_OPTIONS.find((opt) => opt.code === uiLang) || LANGUAGE_OPTIONS[0];
@@ -71,7 +120,7 @@ export default function App() {
     setFeedSearch('');
   }, []);
 
-  const runMonitor = useCallback(async ({ query, lang, winRange, demo = false }) => {
+  const runMonitor = useCallback(async ({ query, lang, uiLangParam, winRange, demo = false }) => {
     const trimmed = String(query || '').trim();
     if (!demo && !trimmed) return;
 
@@ -85,8 +134,11 @@ export default function App() {
     setSelectedCellFilter(null);
     setSelectedPlatform(null);
 
+    const requestLang = demo ? (lang === 'auto' ? uiLangParam || 'en' : lang) : lang;
+
     try {
-      const params = new URLSearchParams({ q: trimmed, lang, range: winRange });
+      const params = new URLSearchParams({ q: trimmed, lang: requestLang, range: winRange });
+      if (!demo && uiLangParam) params.set('uiLang', uiLangParam);
       if (demo) params.set('demo', '1');
 
       const res = await fetch(`/api/monitor?${params.toString()}`, {
@@ -113,14 +165,14 @@ export default function App() {
             import('../shared/analyzer.js'),
           ]);
           const startedAt = Date.now();
-          const sample = getSampleDataset(lang, trimmed);
-          const analysis = analyzeMentions(sample.mentions, sample.query, lang, winRange);
+          const sample = getSampleDataset(requestLang, trimmed);
+          const analysis = analyzeMentions(sample.mentions, sample.query, requestLang, winRange);
           setData({
             ok: true,
             mode: 'sample',
             runtime: 'client-fallback',
             query: sample.query,
-            lang,
+            lang: requestLang,
             range: winRange,
             latencyMs: Date.now() - startedAt,
             generatedAt: new Date().toISOString(),
@@ -144,7 +196,7 @@ export default function App() {
 
   // Initial live load
   useEffect(() => {
-    runMonitor({ query: 'Electric Vehicles', lang: 'en', winRange: '7d' });
+    runMonitor({ query: 'Electric Vehicles', lang: 'auto', uiLangParam: 'en', winRange: '7d' });
     return () => {
       if (abortRef.current) abortRef.current.abort();
     };
@@ -173,7 +225,8 @@ export default function App() {
         if (prev <= 1) {
           runMonitor({
             query: activeQuery || queryInput,
-            lang: effectiveSourceLang,
+            lang: data?.mode === 'sample' ? effectiveSourceLang : sourceLangMode,
+            uiLangParam: uiLang,
             winRange: range,
             demo: data?.mode === 'sample',
           });
@@ -183,7 +236,7 @@ export default function App() {
       });
     }, 1000);
     return () => clearInterval(tick);
-  }, [refreshIntervalMin, activeQuery, queryInput, effectiveSourceLang, range, data?.mode, runMonitor]);
+  }, [refreshIntervalMin, activeQuery, queryInput, effectiveSourceLang, sourceLangMode, uiLang, range, data?.mode, runMonitor]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -205,7 +258,7 @@ export default function App() {
     }
     setActiveQuery(q);
     if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
-    runMonitor({ query: q, lang: effectiveSourceLang, winRange: range });
+    runMonitor({ query: q, lang: sourceLangMode, uiLangParam: uiLang, winRange: range });
   };
 
   const handleSelectPhrase = (phraseText) => {
@@ -217,7 +270,7 @@ export default function App() {
     setQueryInput(q);
     setActiveQuery(q);
     if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
-    runMonitor({ query: q, lang: effectiveSourceLang, winRange: range });
+    runMonitor({ query: q, lang: sourceLangMode, uiLangParam: uiLang, winRange: range });
   };
 
   const handleReturnPrevious = () => {
@@ -227,7 +280,7 @@ export default function App() {
     setQueryInput(prev);
     setActiveQuery(prev);
     if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
-    runMonitor({ query: prev, lang: effectiveSourceLang, winRange: range });
+    runMonitor({ query: prev, lang: sourceLangMode, uiLangParam: uiLang, winRange: range });
   };
 
   const handleRangeChange = (nextRange) => {
@@ -235,7 +288,8 @@ export default function App() {
     if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
     runMonitor({
       query: activeQuery || queryInput,
-      lang: effectiveSourceLang,
+      lang: data?.mode === 'sample' ? effectiveSourceLang : sourceLangMode,
+      uiLangParam: uiLang,
       winRange: nextRange,
       demo: data?.mode === 'sample',
     });
@@ -243,11 +297,11 @@ export default function App() {
 
   const handleSourceLangModeChange = (nextMode) => {
     setSourceLangMode(nextMode);
-    const nextLang = nextMode === 'auto' ? uiLang : nextMode;
     if (refreshIntervalMin > 0) setNextRefreshSec(refreshIntervalMin * 60);
     runMonitor({
       query: activeQuery || queryInput,
-      lang: nextLang,
+      lang: data?.mode === 'sample' ? (nextMode === 'auto' ? uiLang : nextMode) : nextMode,
+      uiLangParam: uiLang,
       winRange: range,
       demo: data?.mode === 'sample',
     });
@@ -258,7 +312,7 @@ export default function App() {
     setPreviousQuery('');
     setQueryInput(sampleQuery);
     setActiveQuery(sampleQuery);
-    runMonitor({ query: sampleQuery, lang: effectiveSourceLang, winRange: range, demo: true });
+    runMonitor({ query: sampleQuery, lang: effectiveSourceLang, uiLangParam: uiLang, winRange: range, demo: true });
   };
 
   const handleSelectHeatmapTerm = (item) => {
@@ -363,6 +417,9 @@ export default function App() {
         refreshIntervalMin={refreshIntervalMin}
         nextRefreshSec={nextRefreshSec}
         onChangeRefreshInterval={handleChangeRefreshInterval}
+        themePreference={themePreference}
+        resolvedTheme={resolvedTheme}
+        onChangeTheme={handleChangeTheme}
         isFullscreen={isFullscreen}
         onToggleFullscreen={handleToggleFullscreen}
         onLoadSample={handleLoadSample}
@@ -478,6 +535,7 @@ export default function App() {
                 onSelectTerm={handleSelectHeatmapTerm}
                 onSelectMatrixCell={handleSelectMatrixCell}
                 onClearTermFilter={clearAllFilters}
+                theme={resolvedTheme}
                 t={t}
               />
               <TrendTimeline timeline={data.timeline} t={t} />

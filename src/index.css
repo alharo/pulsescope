@@ -6,6 +6,7 @@
  */
 
 :root {
+  color-scheme: light;
   --bg-canvas: #f6f5f0;
   --bg-surface: #ffffff;
   --bg-subtle: #efede6;
@@ -18,6 +19,9 @@
   --accent: #1b4d7a;
   --accent-hover: #143b5e;
   --accent-soft: #e9f0f6;
+  --accent-border: #bfd3e4;
+  --btn-primary-bg: #1b4d7a;
+  --btn-primary-hover: #143b5e;
 
   --pos-deep: #0f766e;
   --pos-main: #10b981;
@@ -37,6 +41,25 @@
   --amber-soft: #fef3c7;
   --amber-border: #f5d380;
 
+  --alert-normal-ink: #0b4f4a;
+  --alert-elevated-ink: #78350f;
+  --alert-critical-ink: #881337;
+
+  --highlight-bg: #fff3c4;
+  --chart-grid: #e4e1d8;
+  --chart-hover: rgba(27, 77, 122, 0.06);
+  --tile-border: rgba(20, 24, 31, 0.09);
+  --tile-badge-bg: rgba(255, 255, 255, 0.34);
+  --tile-micro-bg: rgba(255, 255, 255, 0.35);
+  --diverging-mid: #eef1f5;
+  --diverging-border: rgba(20, 24, 31, 0.08);
+  --backdrop-bg: rgba(20, 24, 31, 0.42);
+
+  --icon-threads: #18181b;
+  --icon-x: #0f172a;
+  --icon-news: #1b4d7a;
+  --icon-tiktok: #0d9488;
+
   --font-sans: 'Plus Jakarta Sans', 'Noto Sans SC', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
   --font-arabic: 'Noto Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
@@ -46,6 +69,65 @@
   --radius-lg: 12px;
   --shadow-xs: 0 1px 2px rgba(20, 24, 31, 0.04);
   --shadow-lg: 0 14px 36px rgba(20, 24, 31, 0.16);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #0b111b;
+  --bg-surface: #121a27;
+  --bg-subtle: #1a2436;
+  --border: #253247;
+  --border-strong: #374863;
+  --ink-primary: #f1f5f9;
+  --ink-secondary: #b4c0d3;
+  --ink-muted: #7f8fa6;
+
+  --accent: #60a5fa;
+  --accent-hover: #93c5fd;
+  --accent-soft: #172a45;
+  --accent-border: #2b4c78;
+  --btn-primary-bg: #2563eb;
+  --btn-primary-hover: #1d4ed8;
+
+  --pos-deep: #34d399;
+  --pos-main: #10b981;
+  --pos-soft: #0f2c27;
+  --pos-border: #1e5c4f;
+
+  --neu-deep: #cbd5e1;
+  --neu-main: #64748b;
+  --neu-soft: #1e293b;
+
+  --neg-deep: #fb7185;
+  --neg-main: #f43f5e;
+  --neg-soft: #311722;
+  --neg-border: #6e263c;
+
+  --amber-deep: #fbbf24;
+  --amber-soft: #2f230d;
+  --amber-border: #6b4c14;
+
+  --alert-normal-ink: #6ee7b7;
+  --alert-elevated-ink: #fde68a;
+  --alert-critical-ink: #fda4af;
+
+  --highlight-bg: rgba(251, 191, 36, 0.28);
+  --chart-grid: #243044;
+  --chart-hover: rgba(96, 165, 250, 0.12);
+  --tile-border: rgba(255, 255, 255, 0.08);
+  --tile-badge-bg: rgba(0, 0, 0, 0.28);
+  --tile-micro-bg: rgba(255, 255, 255, 0.14);
+  --diverging-mid: #273449;
+  --diverging-border: rgba(255, 255, 255, 0.1);
+  --backdrop-bg: rgba(2, 6, 14, 0.68);
+
+  --icon-threads: #e2e8f0;
+  --icon-x: #f1f5f9;
+  --icon-news: #60a5fa;
+  --icon-tiktok: #2dd4bf;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.56);
 }
 
 [dir='rtl'] {
@@ -304,14 +386,19 @@ a:hover {
 }
 
 .btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
   color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  background: var(--btn-primary-hover);
+  border-color: var(--btn-primary-hover);
+}
+
+.btn-icon {
+  width: 28px;
+  padding-inline: 0;
 }
 
 .btn-active-soft {
@@ -330,7 +417,8 @@ a:hover {
   background: var(--accent-soft);
 }
 
-.auto-refresh-wrap {
+.auto-refresh-wrap,
+.theme-menu-wrap {
   position: relative;
 }
 
@@ -348,6 +436,60 @@ a:hover {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+}
+
+.theme-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 60;
+  min-width: 148px;
+  padding: 0.3rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+}
+
+.theme-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4rem 0.55rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: start;
+}
+
+.theme-option:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.theme-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.theme-option-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.theme-check {
+  font-size: 0.78rem;
+  font-weight: 800;
 }
 
 .auto-preset-grid {
@@ -602,19 +744,19 @@ a:hover {
 .kpi-alert-card.normal .kpi-label,
 .kpi-alert-card.normal .kpi-value,
 .kpi-alert-card.normal .kpi-alert-sub {
-  color: #0b4f4a;
+  color: var(--alert-normal-ink);
 }
 
 .kpi-alert-card.elevated .kpi-label,
 .kpi-alert-card.elevated .kpi-value,
 .kpi-alert-card.elevated .kpi-alert-sub {
-  color: #78350f;
+  color: var(--alert-elevated-ink);
 }
 
 .kpi-alert-card.critical .kpi-label,
 .kpi-alert-card.critical .kpi-value,
 .kpi-alert-card.critical .kpi-alert-sub {
-  color: #881337;
+  color: var(--alert-critical-ink);
 }
 
 .kpi-value-row {
@@ -803,12 +945,12 @@ a:hover {
   width: 68px;
   height: 7px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #be123c 0%, #f48c9f 28%, #eef1f5 50%, #7ad6b5 72%, #0f766e 100%);
-  border: 1px solid rgba(20, 24, 31, 0.08);
+  background: linear-gradient(90deg, #be123c 0%, #f48c9f 28%, var(--diverging-mid) 50%, #7ad6b5 72%, #0f766e 100%);
+  border: 1px solid var(--diverging-border);
 }
 
 [dir='rtl'] .diverging-bar-sm {
-  background: linear-gradient(to left, #be123c 0%, #f48c9f 28%, #eef1f5 50%, #7ad6b5 72%, #0f766e 100%);
+  background: linear-gradient(to left, #be123c 0%, #f48c9f 28%, var(--diverging-mid) 50%, #7ad6b5 72%, #0f766e 100%);
 }
 
 .tab-group {
@@ -844,7 +986,7 @@ a:hover {
   gap: 0.28rem;
   background: var(--accent-soft);
   color: var(--accent);
-  border: 1px solid #bfd3e4;
+  border: 1px solid var(--accent-border);
   border-radius: 999px;
   padding: 0.1rem 0.48rem;
   font-size: 0.69rem;
@@ -885,7 +1027,7 @@ a:hover {
   gap: 0.22rem;
   padding: 0.42rem 0.52rem;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(20, 24, 31, 0.09);
+  border: 1px solid var(--tile-border);
   cursor: pointer;
   text-align: start;
   min-width: 0;
@@ -925,7 +1067,7 @@ a:hover {
   font-weight: 700;
   padding: 0.05rem 0.28rem;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.34);
+  background: var(--tile-badge-bg);
   flex-shrink: 0;
 }
 
@@ -949,7 +1091,7 @@ a:hover {
   height: 3px;
   border-radius: 999px;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.35);
+  background: var(--tile-micro-bg);
 }
 
 /* Matrix Tables */
@@ -1287,7 +1429,7 @@ a:hover {
 }
 
 .term-highlight {
-  background: #fff3c4;
+  background: var(--highlight-bg);
   color: var(--ink-primary);
   border-radius: 2px;
   padding-inline: 2px;
@@ -1304,7 +1446,7 @@ a:hover {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(20, 24, 31, 0.42);
+  background: var(--backdrop-bg);
   z-index: 80;
   display: flex;
   justify-content: flex-end;

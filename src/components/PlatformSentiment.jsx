@@ -44,7 +44,11 @@ export default function PlatformSentiment({
               className={`platform-row ${isSelected ? 'selected' : ''} ${item.total === 0 ? 'is-empty' : ''}`}
               onClick={() => onSelectPlatform(item.platform)}
               aria-pressed={isSelected}
-              title={`${label}: ${item.positive} ${t.positive} / ${item.neutral} ${t.neutral} / ${item.negative} ${t.negative}`}
+              title={
+                item.total === 0
+                  ? `${label}: ${t.platformEmptyHint}`
+                  : `${label}: ${item.positive} ${t.positive} / ${item.neutral} ${t.neutral} / ${item.negative} ${t.negative}`
+              }
             >
               <span className="platform-name-cell">
                 <PlatformIcon platform={item.platform} size={14} />

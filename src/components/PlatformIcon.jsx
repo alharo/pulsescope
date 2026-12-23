@@ -3,12 +3,12 @@ import React from 'react';
 export const PLATFORM_DISPLAY = {
   youtube: { label: 'YouTube', short: 'YT', color: '#DC2626' },
   instagram: { label: 'Instagram', short: 'IG', color: '#C026D3' },
-  threads: { label: 'Threads', short: 'TH', color: '#18181B' },
-  x: { label: 'X', short: 'X', color: '#0F172A' },
+  threads: { label: 'Threads', short: 'TH', color: 'var(--icon-threads)' },
+  x: { label: 'X', short: 'X', color: 'var(--icon-x)' },
   reddit: { label: 'Reddit', short: 'RD', color: '#EA580C' },
-  tiktok: { label: 'TikTok', short: 'TT', color: '#0D9488' },
+  tiktok: { label: 'TikTok', short: 'TT', color: 'var(--icon-tiktok)' },
   open_social: { label: 'Social Web', short: 'SW', color: '#0284C7' },
-  news: { label: 'News', short: 'NW', color: '#1B4D7A' },
+  news: { label: 'News', short: 'NW', color: 'var(--icon-news)' },
 };
 
 export default function PlatformIcon({ platform, size = 14 }) {

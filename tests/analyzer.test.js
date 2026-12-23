@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   analyzeSentiment,
   analyzeMentions,
+  detectQueryLang,
+  detectCorpusLang,
   normalizeText,
   tokenize,
   PLATFORMS,
@@ -15,6 +17,12 @@ import {
   parseYouTubeInitialData,
   parseBlueskyPost,
 } from '../shared/sources.js';
+import {
+  getTileHeatStyle,
+  getMatrixCellStyle,
+  getCoOccurrenceStyle,
+} from '../src/utils/heatmapColors.js';
+import { TRANSLATIONS } from '../src/i18n/translations.js';
 
 test('English sentiment scoring and negation handling', () => {
   const pos = analyzeSentiment('Record breakthrough and strong growth boost EV adoption', 'en');
@@ -218,4 +226,75 @@ test('parseBlueskyPost extracts embed.external title and URL for social domain l
   assert.equal(parsed.url, 'https://www.threads.com/share/_rfAK9yNk');
   assert.equal(parsed.title, 'Electric Vehicle Fast Charging Debate on Threads');
   assert.ok(parsed.snippet.includes('cold weather'));
+});
+
+test('detectQueryLang and detectCorpusLang detect Indonesian under Auto mode and filter stopwords/720p', () => {
+  assert.equal(detectQueryLang('Pertamina Patra Niaga', 'en'), 'id');
+  assert.equal(detectQueryLang('Jatimbalinus', 'en'), 'id');
+  assert.equal(detectQueryLang('Electric Vehicles', 'en'), 'en');
+  assert.equal(detectQueryLang('Inteligencia Artificial', 'en'), 'es');
+  assert.equal(detectQueryLang('新能源汽车', 'en'), 'zh');
+  assert.equal(detectQueryLang('الذكاء الاصطناعي', 'en'), 'ar');
+  assert.equal(detectQueryLang('इलेक्ट्रिक वाहन', 'en'), 'hi');
+
+  const idMentions = [
+    { id: '1', title: 'Pertamina Patra Niaga Beri Beasiswa Anak Ojol dan Siagakan SPBU 720p', snippet: 'Saat libur Nataru pasokan BBM untuk masyarakat aman dan lancar', source: 'Berita', platform: 'news', publishedAt: new Date().toISOString() },
+    { id: '2', title: 'Kasus Pertalite Dioplos Jadi Pertamax, Konsumen Keluhkan Antrean', snippet: 'Informasi ini menyesatkan warga dan perlu pengawasan ketat dari pihak terkait', source: 'Berita', platform: 'news', publishedAt: new Date().toISOString() },
+    { id: '3', title: 'Pertamina Patra Niaga Pastikan Pasokan BBM dan LPG Saat Nataru', snippet: 'Layanan prima bagi pemudik di seluruh wilayah Indonesia', source: 'YouTube', platform: 'youtube', publishedAt: new Date().toISOString() },
+  ];
+  const detected = detectCorpusLang(idMentions, 'Topik Regional', 'en');
+  assert.equal(detected, 'id');
+
+  const result = analyzeMentions(idMentions, 'Pertamina Patra Niaga', detected, '7d');
+  const keys = result.relatedWords.map((w) => w.key);
+  assert.ok(!keys.includes('dan'), 'Indonesian stopword "dan" must be excluded');
+  assert.ok(!keys.includes('720p'), 'Video resolution noise "720p" must be excluded');
+  assert.equal(result.mentions.find((m) => m.id === '1')?.sentiment, 'positive');
+  assert.equal(result.mentions.find((m) => m.id === '2')?.sentiment, 'negative');
+});
+
+test('expanded classifyMentionPlatform handles Indonesian social cues and rejects CPU threads', () => {
+  assert.equal(classifyMentionPlatform({ title: 'Klarifikasi akun IG resmi perusahaan', url: 'https://example.com/1' }), 'instagram');
+  assert.equal(classifyMentionPlatform({ title: 'Curhat di media sosial X soal antrean SPBU', url: 'https://example.com/2' }), 'x');
+  assert.equal(classifyMentionPlatform({ title: 'Postingan akun Threads @brand tentang promo', url: 'https://example.com/3' }), 'threads');
+  assert.equal(classifyMentionPlatform({ title: 'CPU threads benchmark comparison for laptop', url: 'https://example.com/4' }), 'news');
+  assert.equal(classifyMentionPlatform({ title: 'Multi-threads worker pool optimization guide', url: 'https://example.com/5' }), 'news');
+});
+
+test('heatmapColors supports distinct light and dark palettes', () => {
+  assert.notEqual(getTileHeatStyle(0, 0.5, 'light').backgroundColor, getTileHeatStyle(0, 0.5, 'dark').backgroundColor);
+  assert.notEqual(getTileHeatStyle(0.6, 0.8, 'light').backgroundColor, getTileHeatStyle(0.6, 0.8, 'dark').backgroundColor);
+  assert.notEqual(getTileHeatStyle(-0.6, 0.8, 'light').backgroundColor, getTileHeatStyle(-0.6, 0.8, 'dark').backgroundColor);
+  assert.notEqual(getMatrixCellStyle(0, 5, 'positive', 'light').backgroundColor, getMatrixCellStyle(0, 5, 'positive', 'dark').backgroundColor);
+  assert.notEqual(getMatrixCellStyle(3, 5, 'channel', 'light').backgroundColor, getMatrixCellStyle(3, 5, 'channel', 'dark').backgroundColor);
+  assert.notEqual(getCoOccurrenceStyle(1, 0.5, 0.3, true, 'light').backgroundColor, getCoOccurrenceStyle(1, 0.5, 0.3, true, 'dark').backgroundColor);
+  assert.notEqual(getCoOccurrenceStyle(0, 0, 0, false, 'light').backgroundColor, getCoOccurrenceStyle(0, 0, 0, false, 'dark').backgroundColor);
+});
+
+test('TRANSLATIONS contains complete required keys across all 6 languages', () => {
+  const langs = ['en', 'zh', 'es', 'ar', 'hi', 'id'];
+  const enKeys = Object.keys(TRANSLATIONS.en);
+  const mustHave = [
+    'themeMenuLabel',
+    'themeLight',
+    'themeDark',
+    'themeSystem',
+    'autoRefreshOffShort',
+    'autoRefreshUnit',
+    'autoRefreshApply',
+    'autoRefreshCustomPlaceholder',
+    'relatedTopicsLabel',
+    'backToQuery',
+    'platformEmptyHint',
+    'methodSec1Body',
+  ];
+
+  for (const l of langs) {
+    assert.ok(TRANSLATIONS[l], `Missing language ${l}`);
+    for (const k of mustHave) {
+      assert.equal(typeof TRANSLATIONS[l][k], 'string', `Missing key ${l}.${k}`);
+      assert.ok(TRANSLATIONS[l][k].trim().length > 0, `Empty key ${l}.${k}`);
+    }
+    assert.deepEqual(Object.keys(TRANSLATIONS[l]).sort(), [...enKeys].sort(), `Key mismatch in ${l}`);
+  }
 });

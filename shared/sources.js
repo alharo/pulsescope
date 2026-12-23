@@ -197,17 +197,24 @@ export function classifyMentionPlatform(item) {
 
   if (/(?:youtube\.com|youtu\.be)/.test(url) || /\byoutube\b|\byoutuber\b/.test(text)) return 'youtube';
   if (/tiktok\.com/.test(url) || /\btiktok\b|\btiktoker\b/.test(text)) return 'tiktok';
-  if (/instagram\.com/.test(url) || /\binstagram\b|\big reels?\b/.test(text)) return 'instagram';
+  if (
+    /instagram\.com/.test(url) ||
+    /\binstagram\b|\big reels?\b|\bakun ig\b|\bmedsos ig\b|\big story\b|\binstastory\b|\breels?\s+instagram\b/.test(text)
+  ) {
+    return 'instagram';
+  }
+  const hasTechThreads = /\b(?:cpu|core|worker|multi|sewing|screw|pipe)[-\s]+threads\b/.test(text);
   if (
     /threads\.(?:net|com)/.test(url) ||
-    /\bmeta threads\b|\bon threads\b|\bdi threads\b|\bthreads app\b|\bthreads\b/.test(text)
+    /\bmeta threads\b|\bon threads\b|\bdi threads\b|\bthreads app\b|\bakun threads\b|\bthreads\s+@/.test(text) ||
+    (/\bthreads\b/.test(text) && !hasTechThreads)
   ) {
     return 'threads';
   }
   if (/reddit\.com/.test(url) || /\breddit\b|\bsubreddit\b|\br\/[a-z0-9_]+\b/.test(text)) return 'reddit';
   if (
     /(?:^https?:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/)/.test(url) ||
-    /\btwitter\b|\btweet(?:ed|s)?\b|\bon x\b|\bdi x\b|\bpost(?:ing)? di x\b/.test(text)
+    /\btwitter\b|\btweet(?:ed|s)?\b|\bon x\b|\bdi x\b|\bpost(?:ing)? di x\b|\bmedia sosial x\b|\bplatform x\b|\bakun x\b|\bnetizen x\b|\bwarganet x\b|\bcuitan\b|\butasan\b/.test(text)
   ) {
     return 'x';
   }
@@ -490,25 +497,47 @@ async function fetchYouTubeDirect(query, lang, range) {
   return items;
 }
 
-async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 10) {
+async function fetchBlueskyByDomain(query, lang, domains, platformKey, limit = 10, textKeyword = '') {
   const results = [];
   const seen = new Set();
+  const addPost = (p, forced) => {
+    const parsed = parseBlueskyPost(p, lang, forced);
+    if (!parsed) return;
+    if (forced === null && parsed.platform !== platformKey) return;
+    const key = parsed.title.toLowerCase().slice(0, 60);
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(parsed);
+  };
+
   for (const dom of domains) {
     const url = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(query)}&domain=${encodeURIComponent(dom)}&limit=${limit}`;
     const text = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/json' });
     const data = JSON.parse(text);
     const posts = Array.isArray(data?.posts) ? data.posts : [];
     for (const p of posts) {
-      const parsed = parseBlueskyPost(p, lang, platformKey);
-      if (!parsed) continue;
-      const key = parsed.title.toLowerCase().slice(0, 60);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      results.push(parsed);
+      addPost(p, platformKey);
       if (results.length >= limit) break;
     }
     if (results.length >= 4) break;
   }
+
+  // Fallback text search on Bluesky (strictly verified against platformKey) when domain links are sparse
+  if (results.length < 2 && textKeyword) {
+    try {
+      const fbUrl = `https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(`${query} ${textKeyword}`)}&limit=${limit}`;
+      const text = await fetchWithTimeout(fbUrl, { timeoutMs: 3200, accept: 'application/json' });
+      const data = JSON.parse(text);
+      const posts = Array.isArray(data?.posts) ? data.posts : [];
+      for (const p of posts) {
+        addPost(p, null);
+        if (results.length >= limit) break;
+      }
+    } catch {
+      // ignore optional fallback error
+    }
+  }
+
   return results;
 }
 
@@ -543,24 +572,66 @@ async function fetchBingNewsMain(query, lang) {
   });
 }
 
-async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTerm) {
+function getBingPlatformTerms(platformKey, lang) {
+  if (platformKey === 'x') return lang === 'id' ? ['Twitter', 'media sosial X'] : ['Twitter'];
+  if (platformKey === 'instagram') return ['Instagram'];
+  if (platformKey === 'threads') return ['Threads'];
+  if (platformKey === 'reddit') return ['Reddit'];
+  if (platformKey === 'tiktok') return ['TikTok'];
+  return [PLATFORM_META[platformKey]?.name || platformKey];
+}
+
+async function fetchBingNewsQuotedPlatform(query, lang, platformKey, platformTerms) {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
-  const qExpr = `${query} "${platformTerm}"`;
-  const url = `https://www.bing.com/news/search?q=${encodeURIComponent(qExpr)}&format=rss&mkt=${loc.mkt}`;
-  const xml = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/xml,text/xml,*/*' });
-  const parsed = parseRssItems(xml, { sourceFallback: platformTerm, stripGoogleSuffix: false });
-  // Strictly keep items that genuinely reference the requested platform (avoid Bing soft-match false positives)
-  return parsed
-    .filter((item) => classifyMentionPlatform(item) === platformKey)
-    .slice(0, 8)
-    .map((item, i) => ({
-      ...item,
-      id: `bn-${platformKey}-${i + 1}`,
-      platform: platformKey,
-      channel: 'social',
-      source: item.source ? `${PLATFORM_META[platformKey].name} · ${item.source}` : PLATFORM_META[platformKey].name,
-      lang,
-    }));
+  const terms = Array.isArray(platformTerms)
+    ? platformTerms
+    : platformTerms
+      ? [platformTerms]
+      : getBingPlatformTerms(platformKey, lang);
+  const seen = new Set();
+  const matched = [];
+
+  const queryOne = async (term, mkt) => {
+    const qExpr = `${query} "${term}"`;
+    const url = `https://www.bing.com/news/search?q=${encodeURIComponent(qExpr)}&format=rss&mkt=${mkt}`;
+    const xml = await fetchWithTimeout(url, { timeoutMs: 3800, accept: 'application/xml,text/xml,*/*' });
+    const parsed = parseRssItems(xml, { sourceFallback: term, stripGoogleSuffix: false });
+    // Strictly keep items that genuinely reference the requested platform (avoid Bing soft-match false positives)
+    for (const item of parsed) {
+      if (classifyMentionPlatform(item) !== platformKey) continue;
+      const key = item.title.toLowerCase().slice(0, 60);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      matched.push({
+        ...item,
+        id: `bn-${platformKey}-${matched.length + 1}`,
+        platform: platformKey,
+        channel: 'social',
+        source: item.source ? `${PLATFORM_META[platformKey].name} · ${item.source}` : PLATFORM_META[platformKey].name,
+        lang,
+      });
+      if (matched.length >= 8) break;
+    }
+  };
+
+  for (const term of terms) {
+    try {
+      await queryOne(term, loc.mkt);
+    } catch {
+      // continue trying secondary term/market
+    }
+    if (matched.length >= 3) break;
+  }
+
+  if (matched.length === 0 && loc.mkt !== 'en-US') {
+    try {
+      await queryOne(terms[0], 'en-US');
+    } catch {
+      // ignore fallback market error
+    }
+  }
+
+  return matched.slice(0, 8);
 }
 
 async function fetchHackerNews(query, range) {
@@ -735,11 +806,33 @@ async function fetchGoogleNewsOpportunistic(queryExpr, lang, limit, idPrefix) {
   });
 }
 
+async function fetchGoogleNewsSite(query, lang, domain, platformKey, timeoutMs = 1800) {
+  const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${domain} ${query}`)}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
+  const xml = await fetchWithTimeout(url, {
+    timeoutMs,
+    accept: 'application/xml,text/xml,*/*',
+    acceptLang: loc.acceptLang,
+  });
+  const parsed = parseRssItems(xml, {
+    sourceFallback: PLATFORM_META[platformKey].name,
+    stripGoogleSuffix: true,
+  });
+  return parsed.slice(0, 10).map((item, i) => ({
+    ...item,
+    id: `gnsite-${platformKey}-${i + 1}`,
+    platform: platformKey,
+    channel: 'social',
+    source: PLATFORM_META[platformKey].name,
+    lang,
+  }));
+}
+
 /**
  * Deduplicate mentions globally by normalized title, preserving highest-priority attribution:
  * 6 specific social platforms > open_social > news.
  */
-function deduplicateByPriority(items) {
+export function deduplicateByPriority(items) {
   const priority = {
     youtube: 1,
     instagram: 1,
@@ -768,6 +861,46 @@ function deduplicateByPriority(items) {
 }
 
 /**
+ * Run a fast supplementary Bing News quoted-platform pass for missing social platforms
+ * when Auto corpus-language detection discovers the corpus language differs from initialLang.
+ */
+export async function fetchSupplementaryBingSocial(query, lang = 'id', missingPlatforms = []) {
+  const normLang = normalizeLang(lang);
+  const targets = missingPlatforms.filter((p) =>
+    ['instagram', 'threads', 'x', 'reddit', 'tiktok'].includes(p)
+  );
+  if (targets.length === 0) return { mentions: [], providerStatus: [] };
+
+  const tasks = targets.map((p) => ({
+    id: `bing-supp-${p}`,
+    label: `Bing Supp ${PLATFORM_META[p].name}`,
+    run: () => fetchBingNewsQuotedPlatform(query, normLang, p, getBingPlatformTerms(p, normLang)),
+  }));
+
+  const settled = await runWithConcurrency(tasks, 4);
+  const mentions = [];
+  const providerStatus = [];
+  for (let i = 0; i < tasks.length; i++) {
+    const t = tasks[i];
+    const res = settled[i];
+    if (res.status === 'fulfilled') {
+      const list = Array.isArray(res.value) ? res.value : [];
+      mentions.push(...list);
+      providerStatus.push({ id: t.id, name: t.label, status: list.length > 0 ? 'ok' : 'empty', count: list.length });
+    } else {
+      providerStatus.push({
+        id: t.id,
+        name: t.label,
+        status: 'error',
+        count: 0,
+        error: res.reason?.name === 'AbortError' ? 'timeout' : String(res.reason?.message || 'error'),
+      });
+    }
+  }
+  return { mentions, providerStatus };
+}
+
+/**
  * Aggregate live mentions across Cloudflare-edge-safe direct sources using bounded concurrency.
  */
 export async function fetchLiveMentions({
@@ -785,16 +918,18 @@ export async function fetchLiveMentions({
 
   const tasks = [
     { id: 'youtube-direct', label: 'YouTube Search', run: () => fetchYouTubeDirect(query, normLang, range) },
-    { id: 'bsky-instagram', label: 'Bluesky IG', run: () => fetchBlueskyByDomain(query, normLang, ['instagram.com'], 'instagram', 10) },
-    { id: 'bsky-threads', label: 'Bluesky Threads', run: () => fetchBlueskyByDomain(query, normLang, ['threads.com', 'threads.net'], 'threads', 10) },
-    { id: 'bsky-x', label: 'Bluesky X', run: () => fetchBlueskyByDomain(query, normLang, ['x.com', 'twitter.com'], 'x', 10) },
-    { id: 'bsky-reddit', label: 'Bluesky Reddit', run: () => fetchBlueskyByDomain(query, normLang, ['reddit.com'], 'reddit', 10) },
-    { id: 'bsky-tiktok', label: 'Bluesky TikTok', run: () => fetchBlueskyByDomain(query, normLang, ['tiktok.com'], 'tiktok', 10) },
+    { id: 'bsky-instagram', label: 'Bluesky IG', run: () => fetchBlueskyByDomain(query, normLang, ['instagram.com'], 'instagram', 10, 'instagram') },
+    { id: 'bsky-threads', label: 'Bluesky Threads', run: () => fetchBlueskyByDomain(query, normLang, ['threads.com', 'threads.net'], 'threads', 10, 'threads') },
+    { id: 'bsky-x', label: 'Bluesky X', run: () => fetchBlueskyByDomain(query, normLang, ['x.com', 'twitter.com'], 'x', 10, 'twitter') },
+    { id: 'bsky-reddit', label: 'Bluesky Reddit', run: () => fetchBlueskyByDomain(query, normLang, ['reddit.com'], 'reddit', 10, 'reddit') },
+    { id: 'bsky-tiktok', label: 'Bluesky TikTok', run: () => fetchBlueskyByDomain(query, normLang, ['tiktok.com'], 'tiktok', 10, 'tiktok') },
     { id: 'bluesky', label: 'Bluesky', run: () => fetchBlueskyGeneral(query, normLang) },
     { id: 'bing-news', label: 'Bing News', run: () => fetchBingNewsMain(query, normLang) },
-    { id: 'bing-tiktok', label: 'Bing TikTok', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'tiktok', 'TikTok') },
-    { id: 'bing-instagram', label: 'Bing IG', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'instagram', 'Instagram') },
-    { id: 'bing-twitter', label: 'Bing X', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'x', 'Twitter') },
+    { id: 'bing-instagram', label: 'Bing IG', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'instagram', getBingPlatformTerms('instagram', normLang)) },
+    { id: 'bing-threads', label: 'Bing Threads', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'threads', getBingPlatformTerms('threads', normLang)) },
+    { id: 'bing-twitter', label: 'Bing X', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'x', getBingPlatformTerms('x', normLang)) },
+    { id: 'bing-reddit', label: 'Bing Reddit', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'reddit', getBingPlatformTerms('reddit', normLang)) },
+    { id: 'bing-tiktok', label: 'Bing TikTok', run: () => fetchBingNewsQuotedPlatform(query, normLang, 'tiktok', getBingPlatformTerms('tiktok', normLang)) },
     { id: 'hn', label: 'Hacker News', run: () => fetchHackerNews(query, range) },
     { id: 'lemmy', label: 'Lemmy', run: () => fetchLemmy(query, range) },
     { id: 'mastodon', label: 'Mastodon', run: () => fetchMastodon(query, normLang) },
@@ -826,7 +961,7 @@ export async function fetchLiveMentions({
     }
   }
 
-  // Only attempt Google News RSS outside Cloudflare edge (edge POPs consistently return 503/timeout)
+  // Only attempt broad Google News RSS outside Cloudflare edge (edge POPs often return 503/timeout)
   if (!isEdge) {
     tasks.push({
       id: 'gn-social',
@@ -846,7 +981,7 @@ export async function fetchLiveMentions({
     });
   }
 
-  // Max 5 concurrent sockets keeps Cloudflare Workers under its 6-connection ceiling
+  // Phase 1: Max 5 concurrent sockets keeps Cloudflare Workers under its 6-connection ceiling
   const settled = await runWithConcurrency(tasks, 5);
 
   const collected = [];
@@ -870,7 +1005,71 @@ export async function fetchLiveMentions({
     }
   }
 
-  const deduped = deduplicateByPriority(collected).filter((m) => allowed.has(m.platform));
+  let deduped = deduplicateByPriority(collected).filter((m) => allowed.has(m.platform));
+
+  // Phase 2: Opportunistic Google News site: canary for missing social platforms (stops fast if blocked)
+  const missingSocial = ['instagram', 'threads', 'x', 'reddit', 'tiktok'].filter(
+    (p) => allowed.has(p) && !deduped.some((m) => m.platform === p)
+  );
+  if (missingSocial.length > 0 && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
+    const domainMap = {
+      instagram: 'instagram.com',
+      threads: 'threads.com',
+      x: 'x.com',
+      reddit: 'reddit.com',
+      tiktok: 'tiktok.com',
+    };
+    const firstPlat = missingSocial[0];
+    let canaryOk = false;
+    try {
+      const canaryItems = await fetchGoogleNewsSite(query, normLang, domainMap[firstPlat], firstPlat, 1800);
+      canaryOk = true;
+      if (canaryItems.length > 0) collected.push(...canaryItems);
+      providerStatus.push({
+        id: `gn-site-${firstPlat}`,
+        name: `Google News ${PLATFORM_META[firstPlat].name}`,
+        status: canaryItems.length > 0 ? 'ok' : 'empty',
+        count: canaryItems.length,
+      });
+    } catch (err) {
+      providerStatus.push({
+        id: 'gn-site-canary',
+        name: 'Google News Site Canary',
+        status: 'error',
+        count: 0,
+        error: err?.name === 'AbortError' ? 'timeout' : String(err?.message || 'error'),
+      });
+    }
+
+    if (canaryOk && missingSocial.length > 1) {
+      const restTasks = missingSocial.slice(1).map((p) => ({
+        id: `gn-site-${p}`,
+        label: `Google News ${PLATFORM_META[p].name}`,
+        run: () => fetchGoogleNewsSite(query, normLang, domainMap[p], p, 2200),
+      }));
+      const restSettled = await runWithConcurrency(restTasks, 4);
+      for (let i = 0; i < restTasks.length; i++) {
+        const t = restTasks[i];
+        const res = restSettled[i];
+        if (res.status === 'fulfilled') {
+          const list = Array.isArray(res.value) ? res.value : [];
+          if (list.length > 0) collected.push(...list);
+          providerStatus.push({ id: t.id, name: t.label, status: list.length > 0 ? 'ok' : 'empty', count: list.length });
+        } else {
+          providerStatus.push({
+            id: t.id,
+            name: t.label,
+            status: 'error',
+            count: 0,
+            error: res.reason?.name === 'AbortError' ? 'timeout' : String(res.reason?.message || 'error'),
+          });
+        }
+      }
+    }
+    if (canaryOk) {
+      deduped = deduplicateByPriority(collected).filter((m) => allowed.has(m.platform));
+    }
+  }
 
   const sourceStatus = PLATFORMS.filter((p) => allowed.has(p)).map((p) => {
     const count = deduped.filter((m) => m.platform === p).length;

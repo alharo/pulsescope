@@ -34,6 +34,121 @@ export function normalizeLang(lang) {
   return SUPPORTED_LANGS.includes(clean) ? clean : 'en';
 }
 
+const ID_QUERY_CUES = new Set([
+  'pertamina', 'patra', 'niaga', 'jatimbalinus', 'sumbagut', 'sumbagsel',
+  'jateng', 'jatim', 'jabar', 'jabodetabek', 'jakarta', 'surabaya', 'bandung',
+  'bali', 'nusantara', 'indonesia', 'bbm', 'lpg', 'spbu', 'ojol', 'nataru',
+  'pln', 'bumn', 'kemen', 'pemprov', 'pemkot', 'pilkada', 'rupiah',
+  'mypertamina', 'pertalite', 'pertamax', 'subsidi', 'pangan', 'listrik', 'kendaraan',
+]);
+
+const ES_QUERY_CUES = new Set([
+  'inteligencia', 'energia', 'renovable', 'electrico', 'electricos', 'electricas',
+  'cambio', 'climatico', 'vehiculo', 'vehiculos', 'tecnologia', 'economia',
+  'educacion', 'noticias',
+]);
+
+const SPANISH_CHAR_RE = /[áéíóúñ¿¡]/i;
+
+/**
+ * Detect likely language from a search query string using script checks and
+ * lexicon/stopword/institutional cues.
+ */
+export function detectQueryLang(query, fallbackLang = 'en') {
+  const q = String(query || '').trim();
+  if (!q) return normalizeLang(fallbackLang);
+  if (/[\u4e00-\u9fff]/.test(q)) return 'zh';
+  if (/[\u0600-\u06ff]/.test(q)) return 'ar';
+  if (/[\u0900-\u097f]/.test(q)) return 'hi';
+
+  const tokens = q.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  let idScore = 0;
+  let esScore = SPANISH_CHAR_RE.test(q) ? 2 : 0;
+  let enScore = 0;
+
+  for (const raw of tokens) {
+    const t = raw.replace(/[áéíóúüñ]/g, (ch) => SPANISH_ACCENTS_MAP[ch] || ch);
+    const inEn =
+      STOPWORDS.en.has(raw) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.en.positive, raw) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.en.negative, raw);
+    const inId =
+      ID_QUERY_CUES.has(raw) ||
+      STOPWORDS.id.has(raw) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.id.positive, raw) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.id.negative, raw);
+    const inEs =
+      ES_QUERY_CUES.has(t) ||
+      STOPWORDS.es.has(t) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.es.positive, t) ||
+      Object.prototype.hasOwnProperty.call(SENTIMENT_LEXICONS.es.negative, t);
+
+    if (ID_QUERY_CUES.has(raw)) {
+      idScore += 2;
+    } else if (ES_QUERY_CUES.has(t)) {
+      esScore += 2;
+    } else if (inId && !inEn && !inEs) {
+      idScore += 1;
+    } else if (inEs && !inEn && !inId) {
+      esScore += 1;
+    } else if (inEn && !inId && !inEs) {
+      enScore += 1;
+    }
+  }
+
+  if (idScore >= 1 && idScore > enScore && idScore >= esScore) return 'id';
+  if (esScore >= 1 && esScore > enScore && esScore > idScore) return 'es';
+  if (enScore >= 1 && enScore > idScore && enScore > esScore) return 'en';
+  return normalizeLang(fallbackLang);
+}
+
+/**
+ * Detect dominant language across fetched mentions + query so Indonesian or Spanish
+ * corpora are properly analyzed even when UI language is English.
+ */
+export function detectCorpusLang(mentions = [], query = '', fallbackLang = 'en') {
+  const sample = Array.isArray(mentions) ? mentions.slice(0, 40) : [];
+  const combined = [
+    String(query || ''),
+    ...sample.map((m) => `${m?.title || ''} ${m?.snippet || ''}`),
+  ].join(' ');
+
+  if (!combined.trim()) return detectQueryLang(query, fallbackLang);
+
+  const cjkCount = (combined.match(/[\u4e00-\u9fff]/g) || []).length;
+  const arCount = (combined.match(/[\u0600-\u06ff]/g) || []).length;
+  const hiCount = (combined.match(/[\u0900-\u097f]/g) || []).length;
+  const latinCount = (combined.match(/[A-Za-z]/g) || []).length;
+
+  const maxNonLatin = Math.max(cjkCount, arCount, hiCount);
+  if (maxNonLatin >= 10 && maxNonLatin > latinCount * 0.2) {
+    if (cjkCount === maxNonLatin) return 'zh';
+    if (arCount === maxNonLatin) return 'ar';
+    return 'hi';
+  }
+
+  const tokens = combined.toLowerCase().match(/[\p{L}]+/gu) || [];
+  let idHits = 0;
+  let esHits = 0;
+  let enHits = 0;
+
+  for (const raw of tokens) {
+    if (raw.length < 2) continue;
+    const t = raw.replace(/[áéíóúüñ]/g, (ch) => SPANISH_ACCENTS_MAP[ch] || ch);
+    const inIdStop = STOPWORDS.id.has(raw);
+    const inEsStop = STOPWORDS.es.has(t);
+    const inEnStop = STOPWORDS.en.has(raw);
+
+    if (inIdStop && !inEnStop && !inEsStop) idHits += 1;
+    else if (inEsStop && !inEnStop && !inIdStop) esHits += 1;
+    else if (inEnStop && !inIdStop && !inEsStop) enHits += 1;
+  }
+
+  if (idHits >= 4 && idHits >= enHits * 0.9 && idHits >= esHits) return 'id';
+  if (esHits >= 4 && esHits > enHits * 1.1 && esHits > idHits) return 'es';
+  return detectQueryLang(query, fallbackLang);
+}
+
 /**
  * Normalize text according to script rules (Unicode NFC, Arabic unification, etc.).
  */

@@ -11,6 +11,32 @@ function formatCountdown(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function SunIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </svg>
+  );
+}
+
+function MoonIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
+function MonitorIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </svg>
+  );
+}
+
 export default function Header({
   lang,
   onLangChange,
@@ -26,6 +52,9 @@ export default function Header({
   refreshIntervalMin,
   nextRefreshSec,
   onChangeRefreshInterval,
+  themePreference = 'light',
+  resolvedTheme = 'light',
+  onChangeTheme,
   isFullscreen,
   onToggleFullscreen,
   onLoadSample,
@@ -35,10 +64,12 @@ export default function Header({
 }) {
   const [clockStr, setClockStr] = useState('');
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [customMinInput, setCustomMinInput] = useState(
     refreshIntervalMin > 0 ? String(refreshIntervalMin) : ''
   );
   const popoverWrapRef = useRef(null);
+  const themeWrapRef = useRef(null);
 
   useEffect(() => {
     const updateClock = () => {
@@ -56,14 +87,20 @@ export default function Header({
   }, []);
 
   useEffect(() => {
-    if (!popoverOpen) return undefined;
+    if (!popoverOpen && !themeMenuOpen) return undefined;
     const handleClickOutside = (e) => {
-      if (popoverWrapRef.current && !popoverWrapRef.current.contains(e.target)) {
+      if (popoverOpen && popoverWrapRef.current && !popoverWrapRef.current.contains(e.target)) {
         setPopoverOpen(false);
+      }
+      if (themeMenuOpen && themeWrapRef.current && !themeWrapRef.current.contains(e.target)) {
+        setThemeMenuOpen(false);
       }
     };
     const handleEsc = (e) => {
-      if (e.key === 'Escape') setPopoverOpen(false);
+      if (e.key === 'Escape') {
+        setPopoverOpen(false);
+        setThemeMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleEsc);
@@ -71,7 +108,7 @@ export default function Header({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [popoverOpen]);
+  }, [popoverOpen, themeMenuOpen]);
 
   const handleFormSubmit = (e) => {
     e.preventDefault();
@@ -92,6 +129,12 @@ export default function Header({
     refreshIntervalMin > 0 ? `Auto ${refreshIntervalMin}m` : t.autoRefreshOff;
   const countdownText =
     refreshIntervalMin > 0 && nextRefreshSec > 0 ? formatCountdown(nextRefreshSec) : '';
+
+  const themeOptions = [
+    { id: 'light', label: t.themeLight, Icon: SunIcon },
+    { id: 'dark', label: t.themeDark, Icon: MoonIcon },
+    { id: 'system', label: t.themeSystem, Icon: MonitorIcon },
+  ];
 
   return (
     <header className="tv-header">
@@ -184,7 +227,10 @@ export default function Header({
               id="auto-refresh-btn"
               type="button"
               className={`btn btn-xs ${refreshIntervalMin > 0 ? 'btn-active-soft' : ''}`}
-              onClick={() => setPopoverOpen((v) => !v)}
+              onClick={() => {
+                setThemeMenuOpen(false);
+                setPopoverOpen((v) => !v);
+              }}
               title={
                 countdownText
                   ? `${autoLabel} · ${countdownText}`
@@ -245,6 +291,58 @@ export default function Header({
                     ⏱ {countdownText}
                   </div>
                 )}
+              </div>
+            )}
+          </div>
+
+          <div className="theme-menu-wrap" ref={themeWrapRef}>
+            <button
+              id="theme-menu-btn"
+              type="button"
+              className="btn btn-xs btn-icon"
+              onClick={() => {
+                setPopoverOpen(false);
+                setThemeMenuOpen((v) => !v);
+              }}
+              title={t.themeMenuLabel}
+              aria-label={t.themeMenuLabel}
+              aria-haspopup="menu"
+              aria-expanded={themeMenuOpen}
+              aria-controls="theme-popover"
+            >
+              {resolvedTheme === 'dark' ? <MoonIcon /> : <SunIcon />}
+            </button>
+
+            {themeMenuOpen && (
+              <div
+                id="theme-popover"
+                className="theme-popover"
+                role="menu"
+                aria-label={t.themeMenuLabel}
+              >
+                {themeOptions.map(({ id, label, Icon }) => {
+                  const active = themePreference === id;
+                  return (
+                    <button
+                      key={id}
+                      id={`theme-option-${id}`}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      className={`theme-option ${active ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeTheme?.(id);
+                        setThemeMenuOpen(false);
+                      }}
+                    >
+                      <span className="theme-option-left">
+                        <Icon />
+                        <span>{label}</span>
+                      </span>
+                      {active && <span className="theme-check" aria-hidden="true">✓</span>}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

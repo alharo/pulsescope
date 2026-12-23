@@ -67,7 +67,7 @@ export default function TrendTimeline({ timeline = [], t }) {
                   x2={width - padRight}
                   y1={y}
                   y2={y}
-                  stroke="#e4e1d8"
+                  stroke="var(--chart-grid)"
                   strokeDasharray={tick === 0 ? undefined : '3 3'}
                 />
                 <text
@@ -75,7 +75,7 @@ export default function TrendTimeline({ timeline = [], t }) {
                   y={y + 3}
                   textAnchor="end"
                   fontSize="10"
-                  fill="#697282"
+                  fill="var(--ink-muted)"
                   fontFamily="IBM Plex Mono, monospace"
                 >
                   {tick}
@@ -107,7 +107,7 @@ export default function TrendTimeline({ timeline = [], t }) {
                   y={padTop}
                   width={barSlot}
                   height={chartH}
-                  fill={isHovered ? 'rgba(27,77,122,0.06)' : 'transparent'}
+                  fill={isHovered ? 'var(--chart-hover)' : 'transparent'}
                 />
                 {bucket.negative > 0 && (
                   <rect
@@ -115,15 +115,15 @@ export default function TrendTimeline({ timeline = [], t }) {
                     y={yNeg}
                     width={barW}
                     height={negH}
-                    fill="#e11d48"
+                    fill="var(--neg-main)"
                     rx={bucket.neutral === 0 && bucket.positive === 0 ? 2 : 0}
                   />
                 )}
                 {bucket.neutral > 0 && (
-                  <rect x={x} y={yNeu} width={barW} height={neuH} fill="#94a3b8" />
+                  <rect x={x} y={yNeu} width={barW} height={neuH} fill="var(--neu-main)" />
                 )}
                 {bucket.positive > 0 && (
-                  <rect x={x} y={yPos} width={barW} height={posH} fill="#10b981" rx={2} />
+                  <rect x={x} y={yPos} width={barW} height={posH} fill="var(--pos-main)" rx={2} />
                 )}
                 {(timeline.length <= 10 || idx % 2 === 0 || idx === timeline.length - 1) && (
                   <text
@@ -131,7 +131,7 @@ export default function TrendTimeline({ timeline = [], t }) {
                     y={height - 6}
                     textAnchor="middle"
                     fontSize="10"
-                    fill="#697282"
+                    fill="var(--ink-muted)"
                     fontFamily="IBM Plex Mono, monospace"
                   >
                     {bucket.label}

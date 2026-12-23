@@ -4,8 +4,8 @@
  * and the Vite dev middleware (vite.config.js) to guarantee full parity.
  */
 
-import { analyzeMentions, normalizeLang, PLATFORMS } from './analyzer.js';
-import { fetchLiveMentions } from './sources.js';
+import { analyzeMentions, detectQueryLang, detectCorpusLang, normalizeLang, PLATFORMS } from './analyzer.js';
+import { fetchLiveMentions, fetchSupplementaryBingSocial, deduplicateByPriority } from './sources.js';
 import { getSampleDataset } from './sampleDatasets.js';
 
 const CORS_HEADERS = {
@@ -16,6 +16,7 @@ const CORS_HEADERS = {
 
 const VALID_RANGES = new Set(['24h', '7d', '30d']);
 const VALID_PLATFORMS = new Set(PLATFORMS);
+const SOCIAL_FIVE = ['instagram', 'threads', 'x', 'reddit', 'tiktok'];
 
 function jsonResponse(payload, status = 200, cacheControl = 'public, max-age=180') {
   return new Response(JSON.stringify(payload), {
@@ -49,7 +50,10 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
 
   const url = new URL(request.url);
   const rawQuery = (url.searchParams.get('q') || '').trim().slice(0, 120);
-  const lang = normalizeLang(url.searchParams.get('lang') || 'en');
+  const rawLang = (url.searchParams.get('lang') || 'auto').trim().toLowerCase();
+  const uiLang = normalizeLang(url.searchParams.get('uiLang') || 'en');
+  const initialLang = rawLang === 'auto' ? detectQueryLang(rawQuery, uiLang) : normalizeLang(rawLang);
+  let effectiveLang = initialLang;
   const rawRange = (url.searchParams.get('range') || '7d').trim().toLowerCase();
   const range = VALID_RANGES.has(rawRange) ? rawRange : '7d';
   const rawPlatforms = (url.searchParams.get('platforms') || 'all').trim().toLowerCase();
@@ -83,7 +87,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
 
   if (demo) {
     mode = 'sample';
-    const sample = getSampleDataset(lang, rawQuery);
+    const sample = getSampleDataset(effectiveLang, rawQuery);
     activeQuery = sample.query;
     const pSet = new Set(selectedPlatforms);
     mentions = sample.mentions.filter((m) => pSet.has(m.platform));
@@ -91,7 +95,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
   } else {
     const live = await fetchLiveMentions({
       query: rawQuery,
-      lang,
+      lang: initialLang,
       range,
       platforms: selectedPlatforms,
       runtime,
@@ -100,9 +104,32 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     mentions = live.mentions;
     sourceStatus = live.sourceStatus;
     providerStatus = live.providerStatus || [];
+
+    if (rawLang === 'auto') {
+      effectiveLang = detectCorpusLang(mentions, rawQuery, initialLang);
+      if (effectiveLang !== initialLang) {
+        const pSet = new Set(selectedPlatforms);
+        const missing = SOCIAL_FIVE.filter(
+          (p) => pSet.has(p) && !mentions.some((m) => m.platform === p)
+        );
+        if (missing.length > 0) {
+          const supp = await fetchSupplementaryBingSocial(rawQuery, effectiveLang, missing);
+          if (supp.mentions.length > 0) {
+            mentions = deduplicateByPriority([...mentions, ...supp.mentions]).filter((m) =>
+              pSet.has(m.platform)
+            );
+            sourceStatus = sourceStatus.map((s) => {
+              const count = mentions.filter((m) => m.platform === s.platform).length;
+              return { ...s, status: count > 0 ? 'ok' : 'empty', count };
+            });
+          }
+          providerStatus = [...providerStatus, ...supp.providerStatus];
+        }
+      }
+    }
   }
 
-  const analysis = analyzeMentions(mentions, activeQuery, lang, range);
+  const analysis = analyzeMentions(mentions, activeQuery, effectiveLang, range);
   const latencyMs = Date.now() - startedAt;
 
   return jsonResponse({
@@ -110,7 +137,8 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     mode,
     runtime,
     query: activeQuery,
-    lang,
+    lang: effectiveLang,
+    detectedLang: effectiveLang,
     range,
     platformsFilter: selectedPlatforms,
     latencyMs,

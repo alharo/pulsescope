@@ -139,6 +139,8 @@ export const SENTIMENT_LEXICONS = {
       juara: 2.5, menang: 2.3, kemenangan: 2.4, selamat: 1.9, damai: 2.2,
       solutif: 2.1, produktif: 2, berkualitas: 2.2, kualitas: 1.3, premium: 1.4,
       rekomendasi: 1.9, cocok: 1.6, terbantu: 2, permudah: 1.9,
+      beasiswa: 2.1, siaga: 1.6, siagakan: 1.7, pastikan: 1.4, peduli: 1.9,
+      hadiah: 2, stimulus: 1.8, perkuat: 1.9, prima: 2, salurkan: 1.5, distribusi: 0.6,
       // Indonesian social slang
       keren: 2.5, mantap: 2.6, gokil: 2.3, cuan: 2.6, kece: 2.3,
       top: 1.8, asik: 2.1, asyik: 2.1, oke: 1.5, ok: 1.2,
@@ -194,6 +196,8 @@ export const SENTIMENT_LEXICONS = {
       ruwet: -2.2, rempong: -1.9, miskin: -2, sengsara: -2.5, pelit: -1.9,
       curiga: -1.7, seram: -1.9, ngeri: -2.1, serem: -1.9, miris: -2.4,
       sedih: -1.9, nangis: -1.7, capek: -1.6, bosan: -1.6, basi: -2,
+      dioplos: -2.8, oplosan: -2.8, menyesatkan: -2.6, antre: -1.6,
+      antrean: -1.7, tersendat: -1.9, keluhkan: -2.2,
     },
   },
 
@@ -447,6 +451,7 @@ export const BOILERPLATE_TERMS = new Set([
   'shorts', 'reels', 'reel', 'tweet', 'tweets', 'subreddit', 'viral',
   'netizen', 'warganet', 'youtuber', 'tiktoker', 'influencer', 'hashtag',
   'ig', 'yt', 'fb', 'meta', 'post', 'posts', 'bluesky', 'mastodon', 'bsky', 'lemmy',
+  '720p', '1080p', '480p', '360p', '4k', 'hd', 'uhd', 'mp4', 'streaming',
 ]);
 
 export const STOPWORDS = {

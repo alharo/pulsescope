@@ -16,6 +16,7 @@ export default function SentimentHeatmap({
   onSelectTerm,
   onSelectMatrixCell,
   onClearTermFilter,
+  theme = 'light',
   t,
 }) {
   const [activeTab, setActiveTab] = useState('tiles');
@@ -129,7 +130,7 @@ export default function SentimentHeatmap({
               <div className="heat-tile-grid" role="list">
                 {tileItems.map((item, idx) => {
                   const weight = item.count / maxCount;
-                  const style = getTileHeatStyle(item.avgScore, weight);
+                  const style = getTileHeatStyle(item.avgScore, weight, theme);
                   const isSelected = selectedTerm?.key === item.key && !selectedCellFilter;
                   const posW = item.count > 0 ? (item.positive / item.count) * 100 : 0;
                   const neuW = item.count > 0 ? (item.neutral / item.count) * 100 : 0;
@@ -169,7 +170,7 @@ export default function SentimentHeatmap({
                         </div>
                         <div className="heat-micro-bar" aria-hidden="true">
                           <div style={{ width: `${posW}%`, background: '#10b981' }} />
-                          <div style={{ width: `${neuW}%`, background: '#cbd5e1' }} />
+                          <div style={{ width: `${neuW}%`, background: 'var(--neu-main)' }} />
                           <div style={{ width: `${negW}%`, background: '#fb7185' }} />
                         </div>
                       </div>
@@ -225,7 +226,7 @@ export default function SentimentHeatmap({
                           </th>
                           <td className="mono">{row.count}</td>
                           {cols.map((col) => {
-                            const cellStyle = getMatrixCellStyle(col.val, matrixMax, col.tone);
+                            const cellStyle = getMatrixCellStyle(col.val, matrixMax, col.tone, theme);
                             const isSelected =
                               selectedCellFilter?.termKey === row.key &&
                               selectedCellFilter?.field === col.field;
@@ -306,7 +307,8 @@ export default function SentimentHeatmap({
                             count,
                             cell?.intensity || 0,
                             cell?.avgScore || 0,
-                            rIdx === cIdx
+                            rIdx === cIdx,
+                            theme
                           );
                           return (
                             <td key={colTerm.key}>
