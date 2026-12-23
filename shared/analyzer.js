@@ -479,6 +479,10 @@ function isExcludedTerm(term, queryTerms, lang) {
   if (STOPWORDS[lang] instanceof Set && STOPWORDS[lang].has(lower)) return true;
   if (STOPWORDS.zh instanceof Set && STOPWORDS.zh.has(term)) return true;
   if (STOPWORDS.en.has(lower)) return true;
+  if (lower !== 'indonesia' && STOPWORDS.id instanceof Set && STOPWORDS.id.has(lower)) return true;
+  if (STOPWORDS.es instanceof Set && STOPWORDS.es.has(lower)) return true;
+  if (STOPWORDS.ar instanceof Set && STOPWORDS.ar.has(term)) return true;
+  if (STOPWORDS.hi instanceof Set && STOPWORDS.hi.has(term)) return true;
   if (!hasCJK(term) && term.length < 3) return true;
   if (hasCJK(term) && term.length < 2) return true;
   if (queryTerms.has(lower) || queryTerms.has(term)) return true;
@@ -968,6 +972,8 @@ function isPhraseStopToken(lower, lang) {
   if (/^\d+$/.test(lower)) return true;
   if (BOILERPLATE_TERMS.has(lower)) return true;
   if (STOPWORDS.en.has(lower)) return true;
+  if (lower !== 'indonesia' && STOPWORDS.id instanceof Set && STOPWORDS.id.has(lower)) return true;
+  if (STOPWORDS.es instanceof Set && STOPWORDS.es.has(lower)) return true;
   if (STOPWORDS[lang] instanceof Set && STOPWORDS[lang].has(lower)) return true;
   return false;
 }

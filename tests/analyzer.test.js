@@ -417,3 +417,38 @@ test('getBingFreshnessQftParam and matchesQueryTokens enforce freshness params a
     false
   );
 });
+
+test('Indonesian connectors are excluded from heatmap even when corpus language is detected as English', () => {
+  const nowIso = new Date().toISOString();
+  const mentions = [
+    {
+      id: 'm1',
+      title: 'Bank BCA merupakan peserta penjaminan LPS yang diawasi oleh OJK',
+      snippet: 'Layanan dari dan dengan atau untuk nasabah digital',
+      platform: 'news',
+      channel: 'news',
+      publishedAt: nowIso,
+    },
+    {
+      id: 'm2',
+      title: 'Promo transfer gratis dari Bank BCA untuk transaksi QRIS dan mobile banking',
+      snippet: 'Nasabah dengan rekening digital atau kartu debit merupakan prioritas yang aman',
+      platform: 'instagram',
+      channel: 'social',
+      publishedAt: nowIso,
+    },
+    {
+      id: 'm3',
+      title: 'Diskusi layanan Halo BCA untuk keluhan transaksi dari nasabah',
+      snippet: 'Cepat dan responsif dengan solusi yang jelas atau langsung selesai',
+      platform: 'x',
+      channel: 'social',
+      publishedAt: nowIso,
+    },
+  ];
+  const res = analyzeMentions(mentions, 'Bank BCA', 'en', '7d');
+  const keys = new Set(res.relatedWords.map((w) => w.key.toLowerCase()));
+  for (const banned of ['dari', 'dan', 'dengan', 'atau', 'untuk', 'yang', 'merupakan', 'oleh']) {
+    assert.equal(keys.has(banned), false, `Connector "${banned}" should be excluded from heatmap`);
+  }
+});

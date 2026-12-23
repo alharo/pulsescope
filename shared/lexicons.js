@@ -504,6 +504,11 @@ export const STOPWORDS = {
     'resmi', 'langsung', 'total', 'sekitar', 'ribu', 'juta', 'miliar', 'triliun',
     'persen', 'wib', 'wita', 'wit', 'indonesia', 'bagi', 'buat', 'saatnya', 'lewat',
     'seperti', 'tengah', 'usai', 'jelang', 'kini', 'bikin', 'paling', 'turut',
+    'merupakan', 'ialah', 'serta', 'maupun', 'sehingga', 'walaupun', 'meskipun',
+    'terhadap', 'kepada', 'daripada', 'sedang', 'seluruh', 'sebelum', 'sesudah',
+    'setelah', 'ketika', 'apabila', 'selama', 'sejak', 'maka', 'sebab', 'termasuk',
+    'berdasarkan', 'sesuai', 'berupa', 'sambil', 'seraya', 'adapun', 'asalkan',
+    'kendati', 'biarpun', 'sekalipun', 'sementara', 'sewaktu', 'semenjak', 'hingga',
   ]),
   zh: new Set([
     '的', '了', '在', '是', '我', '有', '和', '就', '不', '人', '都', '一', '一个',
