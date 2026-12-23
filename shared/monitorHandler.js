@@ -78,6 +78,33 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     }
   }
 
+  // Edge cache (Cloudflare Cache API) keyed on normalized params only, so auto-refresh
+  // and multiple screens share one upstream fetch and don't burn paid search credits.
+  const cacheTtlSec = Math.max(0, Number(env?.CACHE_TTL_SEC ?? 600));
+  let edgeCache = null;
+  let cacheKey = null;
+  if (!demo && cacheTtlSec > 0 && typeof caches !== 'undefined' && caches.default) {
+    edgeCache = caches.default;
+    const ck = new URL('https://pulsescope-cache.internal/api/monitor');
+    ck.searchParams.set('q', rawQuery.toLowerCase());
+    ck.searchParams.set('lang', rawLang);
+    ck.searchParams.set('uiLang', uiLang);
+    ck.searchParams.set('range', range);
+    ck.searchParams.set('platforms', [...selectedPlatforms].sort().join(','));
+    cacheKey = new Request(ck.toString());
+    try {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) {
+        const res = new Response(hit.body, hit);
+        res.headers.set('Cache-Control', 'public, max-age=60');
+        res.headers.set('X-PulseScope-Cache', 'HIT');
+        return res;
+      }
+    } catch {
+      edgeCache = null;
+    }
+  }
+
   const startedAt = Date.now();
   let mode = 'live';
   let mentions = [];
@@ -135,7 +162,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
   const analysis = analyzeMentions(mentions, activeQuery, effectiveLang, range);
   const latencyMs = Date.now() - startedAt;
 
-  return jsonResponse({
+  const response = jsonResponse({
     ok: true,
     mode,
     runtime,
@@ -150,4 +177,16 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     providerStatus,
     ...analysis,
   });
+
+  if (edgeCache && cacheKey && mode === 'live' && mentions.length > 0) {
+    try {
+      const toStore = new Response(response.clone().body, response);
+      toStore.headers.set('Cache-Control', `public, max-age=${cacheTtlSec}`);
+      await edgeCache.put(cacheKey, toStore);
+    } catch {
+      /* cache is best-effort */
+    }
+    response.headers.set('X-PulseScope-Cache', 'MISS');
+  }
+  return response;
 }
