@@ -847,6 +847,7 @@ async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range
       num: 10,
       tbs: getSerperTbs(range),
       gl: (LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).gl.toLowerCase(),
+      hl: (LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).hl.split('-')[0],
     }),
   });
   const data = JSON.parse(text);
@@ -1145,9 +1146,10 @@ export async function fetchLiveMentions({
       tiktok: 'tiktok.com',
     };
     const firstPlat = sparseSocial[0];
+    const canaryTimeoutMs = isEdge ? 1200 : 2500;
     let canaryOk = false;
     try {
-      const canaryItems = await fetchGoogleNewsSite(query, normLang, domainMap[firstPlat], firstPlat, range, 2500);
+      const canaryItems = await fetchGoogleNewsSite(query, normLang, domainMap[firstPlat], firstPlat, range, canaryTimeoutMs);
       canaryOk = true;
       if (canaryItems.length > 0) collected.push(...canaryItems);
       providerStatus.push({
