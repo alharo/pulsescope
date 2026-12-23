@@ -13,7 +13,7 @@
  *     2) Exact-quoted Bing News RSS enrichment (strictly keeping items that truly reference that platform).
  *     3) Cross-platform URL/text reclassification on general Bluesky, HN, Lemmy, and Mastodon results.
  *     4) Optional direct web-index API enrichment if env.SERPER_API_KEY or env.BRAVE_API_KEY is configured.
- *        Fallback: Tavily Search API (env.TAVILY_API_KEY, 1,000 free credits/month).
+ *        Fallback chain: Tavily (TAVILY_API_KEY) -> Exa (EXA_API_KEY) -> SerpApi (SERPAPI_API_KEY).
  * - News: Bing News RSS (+ opportunistic Google News RSS only when not running on Cloudflare edge).
  *
  * Canonical platforms (8):
@@ -928,6 +928,121 @@ async function fetchTavilySite(query, lang, includeDomains, platformKey, apiKey,
   return filterMentionsByRange(items, range);
 }
 
+async function fetchExaSite(query, lang, includeDomains, platformKey, apiKey, range = '7d') {
+  const days = { '24h': 1, '7d': 7, '30d': 30 }[range] || 7;
+  const startPublishedDate = new Date(Date.now() - days * 86400_000).toISOString();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let text;
+  try {
+    const res = await fetch('https://api.exa.ai/search', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        query,
+        type: 'auto',
+        numResults: 10,
+        includeDomains,
+        startPublishedDate,
+        contents: { highlights: { maxCharacters: 240 } },
+      }),
+      signal: controller.signal,
+    });
+    text = await res.text();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = JSON.parse(text);
+        const msg = errJson?.error || errJson?.message;
+        detail = msg ? `: ${String(msg).slice(0, 140)}` : '';
+      } catch {
+        /* ignore non-JSON body */
+      }
+      throw new Error(`HTTP ${res.status}${detail}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = JSON.parse(text);
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const items = results
+    .map((it, i) => {
+      const highlight = Array.isArray(it.highlights) ? it.highlights.join(' ') : it.text || '';
+      return {
+        id: `exa-${platformKey}-${i + 1}`,
+        title: stripHtml(it.title || ''),
+        snippet: stripHtml(highlight).slice(0, 220),
+        url: it.url || '',
+        source: PLATFORM_META[platformKey].name,
+        platform: platformKey,
+        channel: 'social',
+        publishedAt: parseFlexibleDateToIso(it.publishedDate),
+        lang,
+      };
+    })
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
+}
+
+async function fetchSerpApiSite(query, lang, siteExpr, platformKey, apiKey, range = '7d') {
+  const locale = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
+  const params = new URLSearchParams({
+    engine: 'google',
+    q: `${siteExpr} ${query}`,
+    num: '10',
+    tbs: getSerperTbs(range),
+    gl: locale.gl.toLowerCase(),
+    hl: locale.hl.split('-')[0],
+    api_key: apiKey,
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  let text;
+  try {
+    const res = await fetch(`https://serpapi.com/search.json?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    text = await res.text();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = JSON.parse(text);
+        const msg = errJson?.error || errJson?.message;
+        detail = msg ? `: ${String(msg).slice(0, 140)}` : '';
+      } catch {
+        /* ignore non-JSON body */
+      }
+      throw new Error(`HTTP ${res.status}${detail}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = JSON.parse(text);
+  if (data?.error) {
+    throw new Error(String(data.error).slice(0, 140));
+  }
+  const organic = Array.isArray(data?.organic_results) ? data.organic_results : [];
+  const items = organic
+    .map((it, i) => ({
+      id: `serpapi-${platformKey}-${i + 1}`,
+      title: stripHtml(it.title || ''),
+      snippet: stripHtml(it.snippet || '').slice(0, 220),
+      url: it.link || '',
+      source: PLATFORM_META[platformKey].name,
+      platform: platformKey,
+      channel: 'social',
+      publishedAt: parseFlexibleDateToIso(it.date),
+      lang,
+    }))
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
+}
+
 async function fetchBraveSite(query, lang, siteExpr, platformKey, apiKey, range = '7d') {
   const freshness = getBraveFreshness(range);
   const url =
@@ -1086,8 +1201,11 @@ export async function fetchLiveMentions({
   runtime = 'cloudflare-pages',
   env = {},
 }) {
-  // Ops switch: simulate paid search outage (e.g. to test the Google CSE fallback).
-  if (env?.DISABLE_PAID_SEARCH) env = { ...env, SERPER_API_KEY: undefined, BRAVE_API_KEY: undefined };
+  // Ops switch: simulate paid search outage or force a specific fallback (tavily|exa|serpapi) for testing.
+  const forcedFallback = String(env?.FORCE_FALLBACK || '').trim().toLowerCase();
+  if (env?.DISABLE_PAID_SEARCH || forcedFallback) {
+    env = { ...env, SERPER_API_KEY: undefined, BRAVE_API_KEY: undefined };
+  }
   const normLang = normalizeLang(lang);
   const whenToken = getGoogleWhenToken(range);
   const allowed = new Set(platforms);
@@ -1199,51 +1317,92 @@ export async function fetchLiveMentions({
     .sort((a, b) => a.count - b.count)
     .map((x) => x.platform);
 
-  // Phase 1.5: Tavily Search API (free tier: 1,000 credits/month, no card) as fallback when
-  // no paid search key is configured or all of them failed (e.g. Serper credits exhausted).
-  const tavilyReady = Boolean(env?.TAVILY_API_KEY);
+  // Phase 1.5: Monthly-free fallback chain (Tavily -> Exa -> SerpApi) when no primary search
+  // key is configured or all primary calls failed (e.g. Serper credits exhausted).
+  // Stops on the first healthy fallback provider so we don't burn credits across multiple APIs.
+  const fallbackDomains = {
+    instagram: ['instagram.com'],
+    threads: ['threads.net', 'threads.com'],
+    x: ['x.com', 'twitter.com'],
+    reddit: ['reddit.com'],
+    tiktok: ['tiktok.com'],
+  };
+  const fallbackSites = {
+    instagram: 'site:instagram.com',
+    threads: '(site:threads.net OR site:threads.com)',
+    x: 'site:x.com',
+    reddit: 'site:reddit.com',
+    tiktok: 'site:tiktok.com',
+  };
+  const fallbackChain = [
+    env?.TAVILY_API_KEY
+      ? {
+          key: 'tavily',
+          label: 'Tavily',
+          runPlatform: (p) => fetchTavilySite(query, normLang, fallbackDomains[p], p, env.TAVILY_API_KEY, range),
+        }
+      : null,
+    env?.EXA_API_KEY
+      ? {
+          key: 'exa',
+          label: 'Exa',
+          runPlatform: (p) => fetchExaSite(query, normLang, fallbackDomains[p], p, env.EXA_API_KEY, range),
+        }
+      : null,
+    env?.SERPAPI_API_KEY
+      ? {
+          key: 'serpapi',
+          label: 'SerpApi',
+          runPlatform: (p) => fetchSerpApiSite(query, normLang, fallbackSites[p], p, env.SERPAPI_API_KEY, range),
+        }
+      : null,
+  ]
+    .filter(Boolean)
+    .filter((fb) => !forcedFallback || fb.key === forcedFallback);
+
+  const hasAnyFallback = fallbackChain.length > 0;
   const paidStatuses = providerStatus.filter((p) => /^(serper|brave)-/.test(p.id));
   const paidDown =
     paidStatuses.length === 0
       ? !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY
       : paidStatuses.every((p) => p.status === 'error');
-  if (tavilyReady && paidDown && sparseSocial.length > 0) {
-    const tavilyDomains = {
-      instagram: ['instagram.com'],
-      threads: ['threads.net', 'threads.com'],
-      x: ['x.com', 'twitter.com'],
-      reddit: ['reddit.com'],
-      tiktok: ['tiktok.com'],
-    };
-    const tavilyTasks = sparseSocial.map((p) => ({
-      id: `tavily-${p}`,
-      label: `Tavily ${PLATFORM_META[p].name}`,
-      run: () => fetchTavilySite(query, normLang, tavilyDomains[p], p, env.TAVILY_API_KEY, range),
-    }));
-    const tavilySettled = await runWithConcurrency(tavilyTasks, 3);
-    tavilyTasks.forEach((t, i) => {
-      const r = tavilySettled[i];
-      if (r.status === 'fulfilled') {
-        const list = Array.isArray(r.value) ? r.value : [];
-        collected.push(...list);
-        providerStatus.push({ id: t.id, name: t.label, status: list.length > 0 ? 'ok' : 'empty', count: list.length });
-      } else {
-        providerStatus.push({
-          id: t.id,
-          name: t.label,
-          status: 'error',
-          count: 0,
-          error: r.reason?.name === 'AbortError' ? 'timeout' : String(r.reason?.message || 'error'),
-        });
-      }
-    });
-    deduped = filterMentionsByRange(
-      deduplicateByPriority(collected).filter((m) => allowed.has(m.platform)),
-      range
-    );
+
+  if (hasAnyFallback && paidDown && sparseSocial.length > 0) {
+    for (const fb of fallbackChain) {
+      const fbTasks = sparseSocial.map((p) => ({
+        id: `${fb.key}-${p}`,
+        label: `${fb.label} ${PLATFORM_META[p].name}`,
+        run: () => fb.runPlatform(p),
+      }));
+      const fbSettled = await runWithConcurrency(fbTasks, 3);
+      let allErrored = true;
+      fbTasks.forEach((t, i) => {
+        const r = fbSettled[i];
+        if (r.status === 'fulfilled') {
+          allErrored = false;
+          const list = Array.isArray(r.value) ? r.value : [];
+          collected.push(...list);
+          providerStatus.push({ id: t.id, name: t.label, status: list.length > 0 ? 'ok' : 'empty', count: list.length });
+        } else {
+          providerStatus.push({
+            id: t.id,
+            name: t.label,
+            status: 'error',
+            count: 0,
+            error: r.reason?.name === 'AbortError' ? 'timeout' : String(r.reason?.message || 'error'),
+          });
+        }
+      });
+      deduped = filterMentionsByRange(
+        deduplicateByPriority(collected).filter((m) => allowed.has(m.platform)),
+        range
+      );
+      // If this fallback provider responded without failing across all platforms, stop here.
+      if (!allErrored) break;
+    }
   }
 
-  if (sparseSocial.length > 0 && !tavilyReady && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
+  if (sparseSocial.length > 0 && !hasAnyFallback && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
     const domainMap = {
       instagram: 'instagram.com',
       threads: 'threads.com',
