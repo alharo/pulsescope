@@ -452,3 +452,50 @@ test('Indonesian connectors are excluded from heatmap even when corpus language 
     assert.equal(keys.has(banned), false, `Connector "${banned}" should be excluded from heatmap`);
   }
 });
+
+test('additive idioms like "tak hanya" and "not only" do not flip positive words to negative', () => {
+  const nowIso = new Date().toISOString();
+  const idRes = analyzeMentions(
+    [
+      {
+        id: 'x1',
+        title: 'Tak Hanya Hadiah 50 Motor, Pertamina Patra Niaga ... - X',
+        snippet: '',
+        platform: 'x',
+        channel: 'social',
+        publishedAt: nowIso,
+      },
+    ],
+    'Pertamina',
+    'id',
+    '7d'
+  );
+  assert.equal(idRes.mentions[0].sentiment, 'positive');
+  assert.ok(idRes.mentions[0].score > 0);
+
+  const enRes = analyzeMentions(
+    [
+      {
+        id: 'x2',
+        title: 'Not only great prizes, company also expands scholarships',
+        snippet: '',
+        platform: 'x',
+        channel: 'social',
+        publishedAt: nowIso,
+      },
+      {
+        id: 'x3',
+        title: 'Service was not great and customers complained',
+        snippet: '',
+        platform: 'x',
+        channel: 'social',
+        publishedAt: nowIso,
+      },
+    ],
+    'company',
+    'en',
+    '7d'
+  );
+  assert.equal(enRes.mentions[0].sentiment, 'positive');
+  assert.equal(enRes.mentions[1].sentiment, 'negative');
+});

@@ -420,6 +420,12 @@ export function analyzeSentiment(text, lang = 'en') {
   const intSet =
     INTENSIFIERS[normLang] instanceof Set ? INTENSIFIERS[normLang] : INTENSIFIERS.en;
 
+  const ADDITIVE_NEG_LIMITERS = new Set([
+    'hanya', 'cuma', 'cuman', 'sekadar', 'sekedar', 'melulu',
+    'only', 'just', 'merely', 'simply',
+    'solo', 'solamente', 'unicamente',
+  ]);
+
   for (let i = 0; i < words.length; i++) {
     const word = words[i];
     const weight = lookupWeight(word, normLang);
@@ -428,11 +434,10 @@ export function analyzeSentiment(text, lang = 'en') {
     // 2-token negation & intensifier lookback window
     const prev1 = i >= 1 ? words[i - 1] : '';
     const prev2 = i >= 2 ? words[i - 2] : '';
-    const negated =
-      negSet.has(prev1) ||
-      negSet.has(prev2) ||
-      NEGATIONS.en.has(prev1) ||
-      NEGATIONS.en.has(prev2);
+    const prev1IsNeg = negSet.has(prev1) || NEGATIONS.en.has(prev1);
+    const prev2IsNeg =
+      (negSet.has(prev2) || NEGATIONS.en.has(prev2)) && !ADDITIVE_NEG_LIMITERS.has(prev1);
+    const negated = prev1IsNeg || prev2IsNeg;
     const intensified =
       intSet.has(prev1) ||
       intSet.has(prev2) ||
