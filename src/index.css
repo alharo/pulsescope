@@ -1729,7 +1729,7 @@ a:hover {
     top: calc(100% + 6px);
     inset-inline-end: 0;
     width: min(300px, calc(100vw - 1.2rem));
-    background: var(--surface);
+    background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
     box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
@@ -1952,13 +1952,17 @@ a:hover {
     gap: 0.35rem;
   }
 
+  .heat-hover-bar {
+    display: none;
+  }
+
   /* Bottom 4-tab switcher */
   .mobile-tab-bar {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 0.25rem;
     padding: 0.22rem;
-    background: var(--surface);
+    background: var(--bg-surface);
     border: 1px solid var(--border);
     border-radius: 10px;
     flex-shrink: 0;
@@ -1973,7 +1977,7 @@ a:hover {
     border: none;
     border-radius: 7px;
     background: transparent;
-    color: var(--text-muted);
+    color: var(--ink-secondary);
     font-size: 0.72rem;
     font-weight: 600;
     cursor: pointer;
