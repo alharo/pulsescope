@@ -67,6 +67,7 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(readSystemDark);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState('heatmap');
 
   const abortRef = useRef(null);
   const t = useMemo(() => getTranslation(uiLang), [uiLang]);
@@ -322,6 +323,7 @@ export default function App() {
     }
     setSelectedCellFilter(null);
     setSelectedTerm(item);
+    if (typeof window !== 'undefined' && window.innerWidth <= 767) setMobileTab('feed');
   };
 
   const handleSelectMatrixCell = (cellFilter) => {
@@ -335,10 +337,15 @@ export default function App() {
     }
     setSelectedTerm(null);
     setSelectedCellFilter(cellFilter);
+    if (typeof window !== 'undefined' && window.innerWidth <= 767) setMobileTab('feed');
   };
 
   const handleSelectPlatform = (platformKey) => {
-    setSelectedPlatform((prev) => (prev === platformKey ? null : platformKey));
+    setSelectedPlatform((prev) => {
+      const next = prev === platformKey ? null : platformKey;
+      if (next && typeof window !== 'undefined' && window.innerWidth <= 767) setMobileTab('feed');
+      return next;
+    });
   };
 
   const filteredMentions = useMemo(() => {
@@ -525,7 +532,7 @@ export default function App() {
             t={t}
           />
 
-          <div className="tv-grid">
+          <div className="tv-grid" data-mobile-tab={mobileTab}>
             <div className="tv-col">
               <SentimentHeatmap
                 relatedWords={data.relatedWords}
@@ -564,6 +571,35 @@ export default function App() {
               />
             </div>
           </div>
+
+          <nav className="mobile-tab-bar" aria-label="Dashboard sections">
+            {[
+              { id: 'heatmap', label: t.mobileTabHeatmap || 'Heatmap', icon: '▦' },
+              {
+                id: 'feed',
+                label: t.mobileTabFeed || 'Feed',
+                icon: '☰',
+                badge: filteredMentions.length,
+              },
+              { id: 'platforms', label: t.mobileTabPlatforms || 'Platforms', icon: '◫' },
+              { id: 'trend', label: t.mobileTabTrend || 'Trend', icon: '⟋' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                id={`mobile-tab-${tab.id}`}
+                type="button"
+                className={`mobile-tab-btn ${mobileTab === tab.id ? 'active' : ''}`}
+                onClick={() => setMobileTab(tab.id)}
+                aria-pressed={mobileTab === tab.id}
+              >
+                <span className="mobile-tab-icon" aria-hidden="true">{tab.icon}</span>
+                <span className="mobile-tab-label">{tab.label}</span>
+                {typeof tab.badge === 'number' && (
+                  <span className="mobile-tab-badge mono">{tab.badge}</span>
+                )}
+              </button>
+            ))}
+          </nav>
         </main>
       )}
 

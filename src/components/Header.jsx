@@ -68,8 +68,10 @@ export default function Header({
   const [customMinInput, setCustomMinInput] = useState(
     refreshIntervalMin > 0 ? String(refreshIntervalMin) : ''
   );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const popoverWrapRef = useRef(null);
   const themeWrapRef = useRef(null);
+  const mobileMenuWrapRef = useRef(null);
 
   useEffect(() => {
     const updateClock = () => {
@@ -87,7 +89,7 @@ export default function Header({
   }, []);
 
   useEffect(() => {
-    if (!popoverOpen && !themeMenuOpen) return undefined;
+    if (!popoverOpen && !themeMenuOpen && !mobileMenuOpen) return undefined;
     const handleClickOutside = (e) => {
       if (popoverOpen && popoverWrapRef.current && !popoverWrapRef.current.contains(e.target)) {
         setPopoverOpen(false);
@@ -95,11 +97,15 @@ export default function Header({
       if (themeMenuOpen && themeWrapRef.current && !themeWrapRef.current.contains(e.target)) {
         setThemeMenuOpen(false);
       }
+      if (mobileMenuOpen && mobileMenuWrapRef.current && !mobileMenuWrapRef.current.contains(e.target)) {
+        setMobileMenuOpen(false);
+      }
     };
     const handleEsc = (e) => {
       if (e.key === 'Escape') {
         setPopoverOpen(false);
         setThemeMenuOpen(false);
+        setMobileMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -108,7 +114,7 @@ export default function Header({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [popoverOpen, themeMenuOpen]);
+  }, [popoverOpen, themeMenuOpen, mobileMenuOpen]);
 
   const handleFormSubmit = (e) => {
     e.preventDefault();
@@ -155,6 +161,120 @@ export default function Header({
           <h1 className="brand-title">PulseScope</h1>
           <span className="tv-clock mono num-bidi">{clockStr}</span>
         </div>
+      </div>
+
+      <div className="mobile-header-actions" ref={mobileMenuWrapRef}>
+        <button
+          type="button"
+          className="btn btn-xs btn-icon"
+          onClick={() => onChangeTheme?.(resolvedTheme === 'dark' ? 'light' : 'dark')}
+          title={t.themeMenuLabel}
+          aria-label={t.themeMenuLabel}
+        >
+          {resolvedTheme === 'dark' ? <SunIcon /> : <MoonIcon />}
+        </button>
+        <button
+          id="mobile-menu-btn"
+          type="button"
+          className={`btn btn-xs ${mobileMenuOpen ? 'btn-active-soft' : ''}`}
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="mobile-menu-popover"
+          aria-label={t.mobileMenuLabel || 'Menu'}
+        >
+          ☰
+        </button>
+
+        {mobileMenuOpen && (
+          <div id="mobile-menu-popover" className="mobile-menu-popover" role="dialog" aria-label={t.mobileMenuLabel || 'Menu'}>
+            <div className="mobile-menu-section">
+              <div className="lang-switcher mobile-lang-grid">
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    className={`lang-btn ${lang === opt.code ? 'active' : ''}`}
+                    onClick={() => {
+                      onLangChange(opt.code);
+                      setMobileMenuOpen(false);
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mobile-menu-section mobile-menu-row">
+              <select
+                className="tv-select"
+                value={sourceLangMode}
+                onChange={(e) => {
+                  onSourceLangModeChange(e.target.value);
+                  setMobileMenuOpen(false);
+                }}
+                aria-label="Source language"
+              >
+                <option value="auto">{t.autoLang}</option>
+                {LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <div className="auto-preset-grid mobile-refresh-row">
+                {[0, 5, 10, 15].map((min) => (
+                  <button
+                    key={min}
+                    type="button"
+                    className={`btn btn-xs ${refreshIntervalMin === min ? 'btn-primary' : ''}`}
+                    onClick={() => {
+                      onChangeRefreshInterval(min);
+                      setMobileMenuOpen(false);
+                    }}
+                  >
+                    {min === 0 ? t.autoRefreshOffShort : `${min}m`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mobile-menu-section mobile-menu-actions">
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => {
+                  onLoadSample();
+                  setMobileMenuOpen(false);
+                }}
+                disabled={loading}
+              >
+                {t.sampleBtn}
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => {
+                  onExportCsv();
+                  setMobileMenuOpen(false);
+                }}
+                disabled={!hasData}
+              >
+                {t.exportCsv}
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => {
+                  onOpenMethodology();
+                  setMobileMenuOpen(false);
+                }}
+              >
+                {t.methodologyBtn}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <form className="tv-search-form" onSubmit={handleFormSubmit}>
