@@ -1057,6 +1057,8 @@ export async function fetchLiveMentions({
   runtime = 'cloudflare-pages',
   env = {},
 }) {
+  // Ops switch: simulate paid search outage (e.g. to test the Google CSE fallback).
+  if (env?.DISABLE_PAID_SEARCH) env = { ...env, SERPER_API_KEY: undefined, BRAVE_API_KEY: undefined };
   const normLang = normalizeLang(lang);
   const whenToken = getGoogleWhenToken(range);
   const allowed = new Set(platforms);
