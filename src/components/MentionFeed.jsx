@@ -1,15 +1,15 @@
 import React from 'react';
+import PlatformIcon, { PLATFORM_DISPLAY } from './PlatformIcon.jsx';
 
 function formatRelativeTime(iso) {
   const ts = new Date(iso).getTime();
   if (!Number.isFinite(ts)) return '';
   const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 1) return 'now';
+  if (diffMin < 60) return `${diffMin}m`;
   const diffH = Math.round(diffMin / 60);
-  if (diffH < 24) return `${diffH}h ago`;
-  const diffD = Math.round(diffH / 24);
-  return `${diffD}d ago`;
+  if (diffH < 24) return `${diffH}h`;
+  return `${Math.round(diffH / 24)}d`;
 }
 
 function escapeRegExp(str) {
@@ -39,75 +39,60 @@ function HighlightedText({ text, highlightTerm }) {
 export default function MentionFeed({
   mentions = [],
   totalCount = 0,
-  visibleCount,
-  onShowMore,
   sentimentFilter,
   onSentimentFilterChange,
-  sortBy,
-  onSortByChange,
   feedSearch,
   onFeedSearchChange,
   selectedTerm,
   selectedCellFilter,
-  onClearTermFilter,
-  onClickTag,
+  selectedPlatform,
+  onClearFilters,
   onLoadSample,
   t,
 }) {
   const highlightTerm = selectedCellFilter?.term || selectedTerm?.term || '';
-  const visibleItems = mentions.slice(0, visibleCount);
+  const hasFilter = Boolean(
+    selectedTerm || selectedCellFilter || selectedPlatform || sentimentFilter !== 'all' || feedSearch
+  );
 
   return (
-    <section className="panel" aria-label={t.feedTitle}>
-      <div className="panel-header" style={{ marginBottom: '0.75rem' }}>
-        <div>
+    <section className="panel feed-panel" aria-label={t.feedTitle}>
+      <div className="panel-head-compact">
+        <div className="feed-title-wrap">
           <h2 className="panel-title">{t.feedTitle}</h2>
-          <p className="panel-subtitle">{t.feedSubtitle}</p>
+          <span className="mono feed-count">
+            {mentions.length}/{totalCount}
+          </span>
         </div>
-        <span className="mono" style={{ fontSize: '0.78rem', color: 'var(--ink-muted)' }}>
-          {t.showing} {visibleItems.length} {t.of} {mentions.length} ({totalCount})
-        </span>
-      </div>
 
-      <div className="feed-toolbar">
-        <div className="feed-filters">
-          <div className="pill-group" role="group" aria-label="Filter by sentiment">
+        <div className="feed-controls-compact">
+          <div className="pill-group" role="group" aria-label="Sentiment filter">
             {[
               { id: 'all', label: t.allSentiments },
-              { id: 'positive', label: t.positive },
-              { id: 'neutral', label: t.neutral },
-              { id: 'negative', label: t.negative },
+              { id: 'positive', label: '+' },
+              { id: 'neutral', label: '·' },
+              { id: 'negative', label: '-' },
             ].map((opt) => (
               <button
                 key={opt.id}
                 id={`feed-sent-${opt.id}`}
                 type="button"
-                className={`pill-btn ${sentimentFilter === opt.id ? 'active' : ''}`}
+                className={`pill-btn ${opt.id !== 'all' ? 'mono' : ''} ${sentimentFilter === opt.id ? 'active' : ''}`}
                 onClick={() => onSentimentFilterChange(opt.id)}
+                title={
+                  opt.id === 'positive'
+                    ? t.positive
+                    : opt.id === 'neutral'
+                      ? t.neutral
+                      : opt.id === 'negative'
+                        ? t.negative
+                        : t.allSentiments
+                }
               >
                 {opt.label}
               </button>
             ))}
           </div>
-
-          {(selectedTerm || selectedCellFilter) && (
-            <span className="active-filter-chip">
-              {selectedCellFilter
-                ? `${selectedCellFilter.term} · ${selectedCellFilter.label}`
-                : selectedTerm.term}
-              <button
-                type="button"
-                className="chip-clear-btn"
-                onClick={onClearTermFilter}
-                aria-label={t.clearFilter}
-              >
-                ×
-              </button>
-            </span>
-          )}
-        </div>
-
-        <div className="feed-filters">
           <input
             id="feed-search-input"
             type="search"
@@ -116,59 +101,58 @@ export default function MentionFeed({
             onChange={(e) => onFeedSearchChange(e.target.value)}
             placeholder={t.feedSearchPlaceholder}
           />
-          <select
-            id="feed-sort-select"
-            className="studio-select"
-            value={sortBy}
-            onChange={(e) => onSortByChange(e.target.value)}
-            aria-label="Sort mentions"
-          >
-            <option value="newest">{t.sortNewest}</option>
-            <option value="negative">{t.sortNeg}</option>
-            <option value="positive">{t.sortPos}</option>
-          </select>
+          {hasFilter && (
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={onClearFilters}
+              aria-label={t.clearFilter}
+            >
+              ×
+            </button>
+          )}
         </div>
       </div>
 
-      {visibleItems.length === 0 ? (
-        <div className="empty-state">
-          <h3>{t.emptyTitle}</h3>
-          <p>{t.emptyDesc}</p>
-          <div style={{ marginTop: '0.9rem', display: 'flex', justifyContent: 'center', gap: '0.5rem' }}>
-            <button type="button" className="btn btn-sm" onClick={onClearTermFilter}>
-              {t.clearFilter}
-            </button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={onLoadSample}>
-              {t.loadSample}
-            </button>
+      <div className="feed-scroll">
+        {mentions.length === 0 ? (
+          <div className="empty-state-compact">
+            <p style={{ fontWeight: 600, color: 'var(--ink-primary)', margin: '0 0 0.2rem' }}>
+              {t.emptyTitle}
+            </p>
+            <p style={{ margin: '0 0 0.55rem' }}>{t.emptyDesc}</p>
+            <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center' }}>
+              <button type="button" className="btn btn-xs" onClick={onClearFilters}>
+                {t.clearFilter}
+              </button>
+              <button type="button" className="btn btn-xs btn-primary" onClick={onLoadSample}>
+                {t.sampleBtn}
+              </button>
+            </div>
           </div>
-        </div>
-      ) : (
-        <>
+        ) : (
           <div className="mention-list">
-            {visibleItems.map((m) => {
-              const sentLabel =
-                m.sentiment === 'positive'
-                  ? t.positive
-                  : m.sentiment === 'negative'
-                    ? t.negative
-                    : t.neutral;
+            {mentions.slice(0, 60).map((m) => {
+              const pMeta = PLATFORM_DISPLAY[m.platform] || { label: m.platform || 'News' };
+              const pLabel = m.platform === 'news' ? t.newsPlatform : pMeta.label;
               const scoreSign = m.score > 0 ? '+' : '';
               return (
                 <article key={m.id} className="mention-item">
                   <div className="mention-meta">
-                    <span className={`sentiment-pill ${m.sentiment}`}>
-                      {sentLabel}{' '}
-                      <span className="mono num-bidi">
+                    <span className="platform-chip">
+                      <PlatformIcon platform={m.platform} size={11} />
+                      <span>{pLabel}</span>
+                    </span>
+                    <span className={`sentiment-pill ${m.sentiment} mono`}>
+                      <span className="num-bidi">
                         {scoreSign}
                         {m.score.toFixed(2)}
                       </span>
                     </span>
-                    <span className="channel-tag">{m.channel}</span>
-                    <span className="mention-source" dir="auto">{m.source}</span>
-                    <span className="mono num-bidi">{formatRelativeTime(m.publishedAt)}</span>
+                    <span className="mention-time mono num-bidi">
+                      {formatRelativeTime(m.publishedAt)}
+                    </span>
                   </div>
-
                   <h3 className="mention-title" dir="auto">
                     {m.url ? (
                       <a href={m.url} target="_blank" rel="noopener noreferrer">
@@ -178,58 +162,12 @@ export default function MentionFeed({
                       <HighlightedText text={m.title} highlightTerm={highlightTerm} />
                     )}
                   </h3>
-
-                  {m.snippet && (
-                    <p className="mention-snippet" dir="auto">
-                      <HighlightedText text={m.snippet} highlightTerm={highlightTerm} />
-                    </p>
-                  )}
-
-                  <div className="mention-tags">
-                    {(m.terms || []).slice(0, 7).map((term) => {
-                      const active =
-                        highlightTerm && highlightTerm.toLowerCase() === term.toLowerCase();
-                      return (
-                        <button
-                          key={term}
-                          type="button"
-                          className={`term-tag ${active ? 'active' : ''}`}
-                          onClick={() => onClickTag(term)}
-                        >
-                          {term}
-                        </button>
-                      );
-                    })}
-                    {m.url && (
-                      <a
-                        href={m.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ marginInlineStart: 'auto', fontSize: '0.74rem', fontWeight: 600 }}
-                      >
-                        {t.openSource} ↗
-                      </a>
-                    )}
-                  </div>
                 </article>
               );
             })}
           </div>
-
-          {visibleItems.length < mentions.length && (
-            <div className="feed-footer">
-              <button
-                id="show-more-btn"
-                type="button"
-                className="btn"
-                onClick={onShowMore}
-              >
-                {t.showMore} ({mentions.length - visibleItems.length})
-              </button>
-            </div>
-          )}
-        </>
-      )}
+        )}
+      </div>
     </section>
   );
 }

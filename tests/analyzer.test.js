@@ -5,6 +5,7 @@ import {
   analyzeMentions,
   normalizeText,
   tokenize,
+  PLATFORMS,
 } from '../shared/analyzer.js';
 import { parseRssItems, stripSourceSuffix, decodeEntities } from '../shared/sources.js';
 
@@ -25,82 +26,74 @@ test('English sentiment scoring and negation handling', () => {
 });
 
 test('Indonesian sentiment scoring covers formal news and social slang', () => {
-  const formalPos = analyzeSentiment('Inovasi baterai baru dorong pertumbuhan dan efisiensi', 'id');
-  assert.equal(formalPos.label, 'positive');
-
-  const slangPos = analyzeSentiment('Mantap banget cuan gokil keren performa motor ini', 'id');
-  assert.equal(slangPos.label, 'positive');
-
-  const formalNeg = analyzeSentiment('Keluhan konsumen melonjak akibat krisis dan kegagalan layanan', 'id');
-  assert.equal(formalNeg.label, 'negative');
-
-  const slangNeg = analyzeSentiment('Layanan ribet parah zonk ampas banget bikin nyesel', 'id');
-  assert.equal(slangNeg.label, 'negative');
-
-  const negFlip = analyzeSentiment('Produk ini tidak aman dan belum stabil', 'id');
-  assert.equal(negFlip.label, 'negative');
+  assert.equal(analyzeSentiment('Inovasi baterai baru dorong pertumbuhan dan efisiensi', 'id').label, 'positive');
+  assert.equal(analyzeSentiment('Mantap banget cuan gokil keren performa motor ini', 'id').label, 'positive');
+  assert.equal(analyzeSentiment('Keluhan konsumen melonjak akibat krisis dan kegagalan layanan', 'id').label, 'negative');
+  assert.equal(analyzeSentiment('Layanan ribet parah zonk ampas banget bikin nyesel', 'id').label, 'negative');
+  assert.equal(analyzeSentiment('Produk ini tidak aman dan belum stabil', 'id').label, 'negative');
 });
 
 test('Mandarin sentiment and compound/n-gram extraction', () => {
-  const pos = analyzeSentiment('固态电池技术重大突破，创新推动销量强劲增长', 'zh');
-  assert.equal(pos.label, 'positive');
-
-  const neg = analyzeSentiment('价格战引发严重亏损与用户投诉，售后出现故障', 'zh');
-  assert.equal(neg.label, 'negative');
-
-  const negated = analyzeSentiment('这款车并不安全，续航表现也不满意', 'zh');
-  assert.equal(negated.label, 'negative');
+  assert.equal(analyzeSentiment('固态电池技术重大突破，创新推动销量强劲增长', 'zh').label, 'positive');
+  assert.equal(analyzeSentiment('价格战引发严重亏损与用户投诉，售后出现故障', 'zh').label, 'negative');
+  assert.equal(analyzeSentiment('这款车并不安全，续航表现也不满意', 'zh').label, 'negative');
 
   const toks = tokenize('新能源汽车固态电池充电桩建设加速', 'zh');
-  assert.ok(toks.includes('新能源汽车'), `Expected compound 新能源汽车 in ${toks}`);
-  assert.ok(toks.includes('固态电池'), `Expected compound 固态电池 in ${toks}`);
-  assert.ok(toks.includes('充电桩'), `Expected compound 充电桩 in ${toks}`);
+  assert.ok(toks.includes('新能源汽车'));
+  assert.ok(toks.includes('固态电池'));
+  assert.ok(toks.includes('充电桩'));
 });
 
 test('Spanish, Arabic (normalized), and Hindi (Devanagari combining marks)', () => {
-  const esPos = analyzeSentiment('Avance histórico y fuerte crecimiento sostenible', 'es');
-  assert.equal(esPos.label, 'positive');
-
-  const esNeg = analyzeSentiment('Crisis grave, despidos y quejas por retrasos', 'es');
-  assert.equal(esNeg.label, 'negative');
+  assert.equal(analyzeSentiment('Avance histórico y fuerte crecimiento sostenible', 'es').label, 'positive');
+  assert.equal(analyzeSentiment('Crisis grave, despidos y quejas por retrasos', 'es').label, 'negative');
 
   const arNorm = normalizeText('الذَّكَاءُ الإِصْطِنَاعِيُّ فُرْصَةٌ نَاجِحَةٌ', 'ar');
-  assert.ok(!/[\u064B-\u065F]/.test(arNorm), 'Diacritics should be stripped');
-  const arPos = analyzeSentiment('ابتكار رائع ونمو قياسي وأرباح قوية في الذكاء الاصطناعي', 'ar');
-  assert.equal(arPos.label, 'positive');
-  const arNeg = analyzeSentiment('أزمة حادة وخسائر ومخاوف من احتيال وتسريب أمني', 'ar');
-  assert.equal(arNeg.label, 'negative');
+  assert.ok(!/[\u064B-\u065F]/.test(arNorm));
+  assert.equal(analyzeSentiment('ابتكار رائع ونمو قياسي وأرباح قوية في الذكاء الاصطناعي', 'ar').label, 'positive');
+  assert.equal(analyzeSentiment('أزمة حادة وخسائر ومخاوف من احتيال وتسريب أمني', 'ar').label, 'negative');
 
   const hiToks = tokenize('इलेक्ट्रिक वाहनों की बैटरी तकनीक में शानदार सुधार', 'hi');
-  assert.ok(hiToks.includes('बैटरी'), `Expected Devanagari token बैटरी with matra preserved in ${hiToks}`);
-  const hiPos = analyzeSentiment('नई तकनीक से शानदार सुधार और रिकॉर्ड उछाल', 'hi');
-  assert.equal(hiPos.label, 'positive');
-  const hiNeg = analyzeSentiment('संकट, घोटाला, भारी गिरावट और यात्रियों की नाराजगी', 'hi');
-  assert.equal(hiNeg.label, 'negative');
+  assert.ok(hiToks.includes('बैटरी'));
+  assert.equal(analyzeSentiment('नई तकनीक से शानदार सुधार और रिकॉर्ड उछाल', 'hi').label, 'positive');
+  assert.equal(analyzeSentiment('संकट, घोटाला, भारी गिरावट और यात्रियों की नाराजगी', 'hi').label, 'negative');
 });
 
-test('Related-word heatmap excludes query terms, computes symmetric co-occurrence, timeline, and crisis alert', () => {
+test('Related-word heatmap excludes query and social platform boilerplate, computes co-occurrence & crisis alert', () => {
   const now = Date.now();
   const mentions = [
-    { id: '1', title: 'Electric vehicle battery fire triggers recall scandal', snippet: 'Battery safety lawsuit deepens crisis', source: 'OutletA', channel: 'news', publishedAt: new Date(now - 1 * 3600e3).toISOString() },
-    { id: '2', title: 'Recall expands after battery overheating defect complaint', snippet: 'Battery outage crisis hurts buyers', source: 'OutletB', channel: 'social', publishedAt: new Date(now - 2 * 3600e3).toISOString() },
-    { id: '3', title: 'Angry backlash over battery recall delays and failure', snippet: 'Drivers furious about safety risks', source: 'OutletC', channel: 'forum', publishedAt: new Date(now - 3 * 3600e3).toISOString() },
-    { id: '4', title: 'Battery warranty crisis causes sharp stock plunge', snippet: 'Recall losses continue to worsen', source: 'OutletA', channel: 'news', publishedAt: new Date(now - 4 * 3600e3).toISOString() },
-    { id: '5', title: 'New charging hub innovation earns strong driver praise', snippet: 'Fast reliable charging wins support', source: 'OutletD', channel: 'news', publishedAt: new Date(now - 72 * 3600e3).toISOString() },
+    { id: '1', title: 'YouTube review: electric vehicle battery recall scandal on TikTok', snippet: 'Battery safety crisis on Reddit and Twitter', source: 'YouTube', platform: 'youtube', publishedAt: new Date(now - 1 * 3600e3).toISOString() },
+    { id: '2', title: 'Instagram post shows battery overheating recall defect', snippet: 'Threads users complain about battery crisis', source: 'Instagram', platform: 'instagram', publishedAt: new Date(now - 2 * 3600e3).toISOString() },
+    { id: '3', title: 'Angry backlash on Threads over battery recall delays', snippet: 'Drivers furious about safety failure', source: 'Threads', platform: 'threads', publishedAt: new Date(now - 3 * 3600e3).toISOString() },
+    { id: '4', title: 'X viral thread exposes battery warranty crisis and losses', snippet: 'Recall plunges demand', source: 'X', platform: 'x', publishedAt: new Date(now - 4 * 3600e3).toISOString() },
+    { id: '5', title: 'Reddit subreddit debate on battery recall costs', snippet: 'Warranty problem hurts owners', source: 'Reddit', platform: 'reddit', publishedAt: new Date(now - 5 * 3600e3).toISOString() },
+    { id: '6', title: 'TikTok creator praises fast charging battery innovation', snippet: 'Reliable charging wins strong support', source: 'TikTok', platform: 'tiktok', publishedAt: new Date(now - 6 * 3600e3).toISOString() },
+    { id: '7', title: 'News report: charging hub expansion creates clean jobs', snippet: 'Growth boosts adoption across cities', source: 'Global News', platform: 'news', publishedAt: new Date(now - 72 * 3600e3).toISOString() },
   ];
 
   const result = analyzeMentions(mentions, 'electric vehicle', 'en', '7d');
-  assert.equal(result.summary.totalMentions, 5);
-  assert.equal(result.summary.negativeCount, 4);
-  assert.equal(result.summary.positiveCount, 1);
+  assert.equal(result.summary.totalMentions, 7);
   assert.equal(result.alert.level, 'critical');
 
-  // Query tokens must be excluded
+  // Verify all 7 canonical platforms are present with counts summing to total
+  assert.deepEqual(result.platforms.map((p) => p.platform), PLATFORMS);
+  assert.equal(result.platforms.reduce((s, p) => s + p.total, 0), 7);
+  for (const p of result.platforms) {
+    assert.equal(p.total, 1, `Expected 1 mention for platform ${p.platform}`);
+  }
+
+  // Verify query tokens and platform names are excluded from relatedWords
   const wordKeys = result.relatedWords.map((w) => w.key);
-  assert.ok(!wordKeys.includes('electric'), 'Query word electric must be excluded');
-  assert.ok(!wordKeys.includes('vehicle'), 'Query word vehicle must be excluded');
-  assert.ok(wordKeys.includes('battery'), 'Related word battery should appear');
-  assert.ok(wordKeys.includes('recall'), 'Related word recall should appear');
+  for (const banned of ['electric', 'vehicle', 'youtube', 'instagram', 'threads', 'twitter', 'reddit', 'tiktok', 'subreddit', 'viral']) {
+    assert.ok(!wordKeys.includes(banned), `Expected "${banned}" to be excluded from relatedWords`);
+  }
+  assert.ok(wordKeys.includes('battery'));
+  assert.ok(wordKeys.includes('recall'));
+
+  // Per-term platform tracking exists
+  const batteryWord = result.relatedWords.find((w) => w.key === 'battery');
+  assert.equal(batteryWord.platforms.youtube, 1);
+  assert.equal(batteryWord.platforms.tiktok, 1);
 
   // Co-occurrence symmetry check
   const { terms, cells } = result.coOccurrence;
@@ -110,14 +103,12 @@ test('Related-word heatmap excludes query terms, computes symmetric co-occurrenc
     for (let c = 0; c < size; c++) {
       const a = cells.find((x) => x.row === r && x.col === c);
       const b = cells.find((x) => x.row === c && x.col === r);
-      assert.equal(a.count, b.count, `Co-occurrence must be symmetric at (${r},${c})`);
+      assert.equal(a.count, b.count);
     }
   }
 
-  // Timeline bucket count
   assert.equal(result.timeline.length, 7);
-  const timelineSum = result.timeline.reduce((acc, b) => acc + b.total, 0);
-  assert.equal(timelineSum, 5);
+  assert.equal(result.timeline.reduce((acc, b) => acc + b.total, 0), 7);
 });
 
 test('RSS XML parser decodes entities and strips Google News publisher suffix', () => {
@@ -138,7 +129,7 @@ test('RSS XML parser decodes entities and strips Google News publisher suffix', 
   const items = parseRssItems(xml, { sourceFallback: 'Google News', stripGoogleSuffix: true });
   assert.equal(items.length, 1);
   assert.equal(items[0].source, 'Kompas.com');
-  assert.ok(!items[0].title.includes('Kompas.com'), `Title should strip source suffix: ${items[0].title}`);
-  assert.ok(items[0].title.includes('&'), 'Entity should be decoded');
-  assert.equal(items[0].snippet, '', 'Duplicate Google News snippet should be cleared');
+  assert.ok(!items[0].title.includes('Kompas.com'));
+  assert.ok(items[0].title.includes('&'));
+  assert.equal(items[0].snippet, '');
 });

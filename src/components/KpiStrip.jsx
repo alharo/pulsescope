@@ -1,6 +1,7 @@
 import React from 'react';
+import { ALERT_REASON_LABELS } from '../i18n/translations.js';
 
-export default function KpiStrip({ summary, alert, t }) {
+export default function KpiStrip({ summary, alert, platforms = [], uiLang = 'en', t }) {
   if (!summary) return null;
 
   const net = summary.netSentimentScore ?? 0;
@@ -10,56 +11,58 @@ export default function KpiStrip({ summary, alert, t }) {
   const meterWidthPct = Math.min(50, Math.abs(net) / 2);
   const meterStyle =
     net >= 0
-      ? {
-          insetInlineStart: '50%',
-          width: `${meterWidthPct}%`,
-          backgroundColor: 'var(--pos-main)',
-        }
+      ? { insetInlineStart: '50%', width: `${meterWidthPct}%`, backgroundColor: 'var(--pos-main)' }
       : {
           insetInlineStart: `${50 - meterWidthPct}%`,
           width: `${meterWidthPct}%`,
           backgroundColor: 'var(--neg-main)',
         };
 
+  const activePlatforms = platforms.filter((p) => p.total > 0).length;
+
   const level = alert?.level || 'normal';
   const levelLabel =
-    level === 'critical'
-      ? t.kpiCritical
-      : level === 'elevated'
-        ? t.kpiElevated
-        : t.kpiNormal;
-  const levelColor =
-    level === 'critical'
-      ? 'negative'
-      : level === 'normal'
-        ? 'positive'
-        : '';
+    level === 'critical' ? t.kpiCritical : level === 'elevated' ? t.kpiElevated : t.kpiNormal;
+
+  const formatters = ALERT_REASON_LABELS[uiLang] || ALERT_REASON_LABELS.en;
+  const localizedReasons =
+    Array.isArray(alert?.reasonCodes) && alert.reasonCodes.length > 0
+      ? alert.reasonCodes
+          .map((rc) => {
+            if (rc.code === 'neg_critical') return formatters.neg_critical(rc.pct);
+            if (rc.code === 'neg_elevated') return formatters.neg_elevated(rc.pct);
+            if (rc.code === 'spike') return formatters.spike(rc.ratio);
+            return '';
+          })
+          .filter(Boolean)
+      : [];
+
+  const alertSub = localizedReasons.length > 0 ? localizedReasons.join(' · ') : t.alertNormalSub;
 
   return (
-    <section className="kpi-grid" aria-label="Executive Summary KPIs">
+    <section className="kpi-grid" aria-label="KPI summary">
       <div className="kpi-card">
         <span className="kpi-label">{t.kpiMentions}</span>
-        <div className="kpi-value mono">{summary.totalMentions}</div>
-        <div className="kpi-meta">
-          <span className="mono">{summary.uniqueSources}</span> {t.kpiSources}
+        <div className="kpi-value-row">
+          <span className="kpi-value mono">{summary.totalMentions}</span>
+          <span className="kpi-meta mono">
+            {activePlatforms}/7 {t.kpiActivePlatforms}
+          </span>
         </div>
       </div>
 
       <div className="kpi-card">
         <span className="kpi-label">{t.kpiNetScore}</span>
-        <div className={`kpi-value mono ${netClass}`}>
-          <span className="num-bidi">
-            {netSign}
-            {net}
+        <div className="kpi-value-row">
+          <span className={`kpi-value mono ${netClass}`}>
+            <span className="num-bidi">
+              {netSign}
+              {net}
+            </span>
           </span>
-        </div>
-        <div>
-          <div className="sentiment-meter" aria-hidden="true">
+          <div className="sentiment-meter kpi-meter-inline" aria-hidden="true">
             <div className="sentiment-meter-center" />
             <div className="sentiment-meter-fill" style={meterStyle} />
-          </div>
-          <div className="kpi-meta" style={{ marginTop: '0.35rem' }}>
-            {t.kpiNetHint}
           </div>
         </div>
       </div>
@@ -67,44 +70,33 @@ export default function KpiStrip({ summary, alert, t }) {
       <div className="kpi-card">
         <span className="kpi-label">{t.kpiSplit}</span>
         <div className="split-bar" aria-label="Sentiment proportion">
-          <div
-            className="split-pos"
-            style={{ width: `${summary.positivePct}%` }}
-            title={`${t.positive}: ${summary.positiveCount}`}
-          />
-          <div
-            className="split-neu"
-            style={{ width: `${summary.neutralPct}%` }}
-            title={`${t.neutral}: ${summary.neutralCount}`}
-          />
-          <div
-            className="split-neg"
-            style={{ width: `${summary.negativePct}%` }}
-            title={`${t.negative}: ${summary.negativeCount}`}
-          />
+          <div className="split-pos" style={{ width: `${summary.positivePct}%` }} />
+          <div className="split-neu" style={{ width: `${summary.neutralPct}%` }} />
+          <div className="split-neg" style={{ width: `${summary.negativePct}%` }} />
         </div>
         <div className="split-legend mono">
-          <span>
+          <span style={{ color: 'var(--pos-deep)' }}>
             <i className="legend-dot" style={{ background: 'var(--pos-main)' }} />
             {summary.positivePct}% ({summary.positiveCount})
           </span>
-          <span>
+          <span style={{ color: 'var(--neu-deep)' }}>
             <i className="legend-dot" style={{ background: 'var(--neu-main)' }} />
             {summary.neutralPct}% ({summary.neutralCount})
           </span>
-          <span>
+          <span style={{ color: 'var(--neg-deep)' }}>
             <i className="legend-dot" style={{ background: 'var(--neg-main)' }} />
             {summary.negativePct}% ({summary.negativeCount})
           </span>
         </div>
       </div>
 
-      <div className="kpi-card">
+      <div className={`kpi-card kpi-alert-card ${level}`} id="alert-kpi-card">
         <span className="kpi-label">{t.kpiAlert}</span>
-        <div className={`kpi-value ${levelColor}`}>{levelLabel}</div>
-        <div className="kpi-meta mono">
-          {t.kpiSpike}: {alert?.spikeRatio ?? 1}× · {t.negative}: {summary.negativePct}%
+        <div className="kpi-value-row">
+          <span className="kpi-value">{levelLabel}</span>
+          <span className="kpi-meta mono num-bidi">{alert?.spikeRatio ?? 1}×</span>
         </div>
+        <span className="kpi-alert-sub">{alertSub}</span>
       </div>
     </section>
   );

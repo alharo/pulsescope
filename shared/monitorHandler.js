@@ -4,7 +4,7 @@
  * and the Vite dev middleware (vite.config.js) to guarantee full parity.
  */
 
-import { analyzeMentions, normalizeLang } from './analyzer.js';
+import { analyzeMentions, normalizeLang, PLATFORMS } from './analyzer.js';
 import { fetchLiveMentions } from './sources.js';
 import { getSampleDataset } from './sampleDatasets.js';
 
@@ -15,7 +15,7 @@ const CORS_HEADERS = {
 };
 
 const VALID_RANGES = new Set(['24h', '7d', '30d']);
-const VALID_CHANNELS = new Set(['news', 'social', 'forum']);
+const VALID_PLATFORMS = new Set(PLATFORMS);
 
 function jsonResponse(payload, status = 200, cacheControl = 'public, max-age=180') {
   return new Response(JSON.stringify(payload), {
@@ -34,6 +34,7 @@ export async function handleHealthRequest(runtime = 'cloudflare-pages') {
       ok: true,
       service: 'pulsescope',
       runtime,
+      platforms: PLATFORMS,
       timestamp: new Date().toISOString(),
     },
     200,
@@ -51,7 +52,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
   const lang = normalizeLang(url.searchParams.get('lang') || 'en');
   const rawRange = (url.searchParams.get('range') || '7d').trim().toLowerCase();
   const range = VALID_RANGES.has(rawRange) ? rawRange : '7d';
-  const rawChannels = (url.searchParams.get('channels') || 'all').trim().toLowerCase();
+  const rawPlatforms = (url.searchParams.get('platforms') || 'all').trim().toLowerCase();
   const demo = url.searchParams.get('demo') === '1' || url.searchParams.get('demo') === 'true';
 
   if (!demo && !rawQuery) {
@@ -62,14 +63,14 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     );
   }
 
-  let selectedChannels = ['news', 'social', 'forum'];
-  if (rawChannels && rawChannels !== 'all') {
-    const parsed = rawChannels
+  let selectedPlatforms = [...PLATFORMS];
+  if (rawPlatforms && rawPlatforms !== 'all') {
+    const parsed = rawPlatforms
       .split(',')
       .map((s) => s.trim())
-      .filter((s) => VALID_CHANNELS.has(s));
+      .filter((s) => VALID_PLATFORMS.has(s));
     if (parsed.length > 0) {
-      selectedChannels = Array.from(new Set(parsed));
+      selectedPlatforms = Array.from(new Set(parsed));
     }
   }
 
@@ -83,15 +84,15 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     mode = 'sample';
     const sample = getSampleDataset(lang, rawQuery);
     activeQuery = sample.query;
-    const chSet = new Set(selectedChannels);
-    mentions = sample.mentions.filter((m) => chSet.has(m.channel));
-    sourceStatus = sample.sourceStatus.filter((s) => chSet.has(s.channel));
+    const pSet = new Set(selectedPlatforms);
+    mentions = sample.mentions.filter((m) => pSet.has(m.platform));
+    sourceStatus = sample.sourceStatus.filter((s) => pSet.has(s.platform));
   } else {
     const live = await fetchLiveMentions({
       query: rawQuery,
       lang,
       range,
-      channels: selectedChannels,
+      platforms: selectedPlatforms,
     });
     mentions = live.mentions;
     sourceStatus = live.sourceStatus;
@@ -107,7 +108,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     query: activeQuery,
     lang,
     range,
-    channels: selectedChannels,
+    platformsFilter: selectedPlatforms,
     latencyMs,
     generatedAt: new Date().toISOString(),
     sourceStatus,

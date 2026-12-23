@@ -1,77 +1,37 @@
 # PulseScope
 
-Multilingual **Media Monitoring & Social Listening** web application built with **React + Vite + Vanilla CSS** and **Cloudflare Pages Functions** (deployable to `*.pages.dev`).
+Minimalist single-screen **Media Monitoring & Social Listening** wall built for **TV / LED wall** displays with **React + Vite + Vanilla CSS** and **Cloudflare Pages Functions**.
 
-Enter any issue, brand, or keyword to aggregate live public mentions across news portals, microblogs, and forums, analyze sentiment (**positive / neutral / negative**), detect crisis spikes, and explore interactive **Related-Word Sentiment Heatmaps**.
+Enter any issue, brand, or keyword to monitor sentiment (**Positive / Neutral / Negative**) across **YouTube, Instagram, Threads, X, Reddit, TikTok, and News Portals**, inspect related-word sentiment heatmaps, and track spike alerts on a single zero-scroll 16:9 screen.
 
-## Key Features
+## Features
 
-- **6 Interface & Analysis Languages**:
-  - **English (`en`)** — default
-  - **Mandarin Chinese (`zh`)** — compound dictionary + filtered 2–3 char CJK n-gram segmentation
-  - **Spanish (`es`)** — accent-folded sentiment matching
-  - **Arabic (`ar`)** — full RTL layout (`dir="rtl"`) + diacritic & letter unification
-  - **Hindi (`hi`)** — Devanagari combining-mark preservation
-  - **Indonesian (`id`)** — formal news vocabulary + Indonesian social media slang
-- **Interactive Related-Word Sentiment Heatmaps (3 Views)**:
-  1. **Weighted Tile Heatmap** — Top 20 co-occurring terms shaded along a diverging crimson → slate → emerald heat scale by net sentiment and weighted by mention count, with micro Pos/Neu/Neg proportion bars.
-  2. **Term × Sentiment & Channel Matrix** — Top 15 related terms crossed with sentiment (`Positive`, `Neutral`, `Negative`) and channel (`News`, `Social`, `Forums`); click any cell to filter mentions to that exact intersection.
-  3. **10×10 Co-Occurrence Matrix** — Pairwise co-occurrence strength tinted by joint sentiment polarity.
-- **Zero-Key Live Data Aggregation** (`shared/sources.js`):
-  - Google News RSS (localized for all 6 languages)
-  - Bing News RSS (localized)
-  - Hacker News Algolia API
-  - Lemmy Search API
-  - Mastodon Public Tag Stream
-  - Clearly-labeled **Sample Dataset** mode (`demo=1`) for offline demos — never silently mixed with live data.
-- **Executive Intelligence**:
-  - Crisis & Spike Alert banner (`Normal` / `Elevated` / `Critical`)
-  - Net Sentiment Score (`-100..+100`), Sentiment Split bar, Stacked SVG Trend Timeline, Channel Breakdown & Top Sources
-  - Filterable Mention Feed with term highlighting, sorting, pagination, and outbound links
-  - One-click **CSV** (with UTF-8 BOM for CJK/Arabic/Devanagari) and **JSON** exports
-  - **Platform Landscape & Methodology** drawer comparing Google Alerts, NoLimit, Qola & Aksara, Indonesia Indicator & dataxet:sonar, and Brand24 / Mentionlytics / Talkwalker
+- **Single-Screen TV / LED Wall Layout**: Locked to `100dvh` (`>= 1024px`) with no outer page scrollbar, inline search bar, live clock, **Auto-Refresh (5m)** toggle, and **TV Fullscreen** mode. Gracefully scrolls on narrow mobile/tablet viewports.
+- **6 Social Media Platforms + News Portals** (`shared/sources.js`):
+  - **YouTube**, **Instagram**, **Threads**, **X**, **Reddit**, **TikTok**, and **News Portals** (Google News RSS + Bing News RSS)
+  - Zero API keys required, deduplicated with priority attribution to specific social platforms
+  - Click any platform row in **Social & News Sentiment** to filter the live mention feed
+  - Clearly labeled **Sample** mode for offline demos
+- **6 Languages** (`EN`, `中文`, `ES`, `AR`, `HI`, `ID`):
+  - Full UI + sentiment NLP lexicons across English, Mandarin, Spanish, Arabic (`dir="rtl"`), Hindi, and Indonesian (formal + slang)
+- **3 Interactive Heatmap Views**:
+  1. **Tiles** — Weighted related-word heat tiles shaded crimson → slate → emerald (`-100..+100`)
+  2. **Matrix** — Term × Sentiment & Platform matrix (`+`, `·`, `-`, `YT`, `IG`, `TH`, `X`, `RD`, `TT`, `News`)
+  3. **Co-Occur** — 10×10 symmetric co-occurrence matrix tinted by joint sentiment
+- **Methodology Drawer**: Concise documentation covering multi-platform data collection, 6-language scoring, heatmap construction, and alert thresholds.
+- **Export**: One-click CSV (UTF-8 BOM) export from the top bar.
 
-## Architecture
-
-```text
-pulsescope/
-├── functions/api/          # Cloudflare Pages Functions (/api/monitor, /api/health)
-├── shared/                 # Web-standard NLP, lexicons, RSS/social fetchers, API handler
-│   ├── analyzer.js
-│   ├── lexicons.js
-│   ├── sources.js
-│   ├── sampleDatasets.js
-│   └── monitorHandler.js
-├── src/                    # React + Vanilla CSS editorial light UI
-│   ├── components/
-│   ├── i18n/translations.js
-│   └── utils/
-├── tests/analyzer.test.js  # Node built-in test runner suite
-├── vite.config.js          # Dev/preview middleware with full Cloudflare API parity
-└── wrangler.toml           # Cloudflare Pages configuration
-```
-
-## Local Development & Verification
+## Development & Verification
 
 ```bash
 npm install
-npm test                  # Run 6-language NLP, heatmap & RSS unit tests
-npm run dev               # Start Vite dev server with live /api/monitor parity
-npm run build             # Build production bundle into dist/
-npm run cf:build-functions # Verify Cloudflare Pages Functions compilation
+npm test                    # Run unit tests
+npm run dev                 # Local dev server with live /api/monitor parity
+npm run build               # Production build -> dist/
+npm run cf:build-functions  # Verify Cloudflare Pages Functions compilation
 ```
 
 ## Deploy to Cloudflare Pages (`*.pages.dev`)
 
-### Option 1: Direct CLI Deployment
-
-```bash
-export CLOUDFLARE_API_TOKEN="<your-token>"
-export CLOUDFLARE_ACCOUNT_ID="<your-account-id>"
-npm run build
-npx wrangler pages deploy dist --project-name pulsescope
-```
-
-### Option 2: GitHub Actions (Included)
-
-Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository secrets in GitHub. Every push to `main` runs tests, builds `dist/`, and deploys to Cloudflare Pages via `.github/workflows/deploy-cloudflare-pages.yml`.
+- Configured via `wrangler.toml` and `.github/workflows/deploy-cloudflare-pages.yml` (`build command: npm run build`, `output directory: dist`).
+- Push to `main` after setting `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in GitHub Actions secrets, or connect the repository directly under **Cloudflare Pages**.

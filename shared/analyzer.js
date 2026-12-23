@@ -19,6 +19,8 @@ import {
   SUPPORTED_LANGS,
 } from './lexicons.js';
 
+export const PLATFORMS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'news'];
+
 const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g;
 const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu;
 const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u0640]/g;
@@ -567,6 +569,12 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
     social: { channel: 'social', total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
     forum: { channel: 'forum', total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
   };
+  const platformCounts = Object.fromEntries(
+    PLATFORMS.map((p) => [
+      p,
+      { platform: p, total: 0, positive: 0, neutral: 0, negative: 0, scoreSum: 0 },
+    ])
+  );
   const sourceStats = new Map();
 
   let positiveCount = 0;
@@ -578,7 +586,12 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
     const id = item.id || `m-${idx + 1}`;
     const fullText = `${item.title || ''}. ${item.snippet || ''}`;
     const { score, label, matchedTerms } = analyzeSentiment(fullText, normLang);
-    const channel = ['news', 'social', 'forum'].includes(item.channel) ? item.channel : 'news';
+    const platform = PLATFORMS.includes(item.platform) ? item.platform : 'news';
+    const channel = ['news', 'social', 'forum'].includes(item.channel)
+      ? item.channel
+      : platform === 'news'
+        ? 'news'
+        : 'social';
 
     if (label === 'positive') positiveCount += 1;
     else if (label === 'negative') negativeCount += 1;
@@ -590,10 +603,16 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
     ch[label] += 1;
     ch.scoreSum += score;
 
+    const pl = platformCounts[platform];
+    pl.total += 1;
+    pl[label] += 1;
+    pl.scoreSum += score;
+
     const srcName = (item.source || 'Unknown Source').trim();
     if (!sourceStats.has(srcName)) {
       sourceStats.set(srcName, {
         name: srcName,
+        platform,
         channel,
         total: 0,
         positive: 0,
@@ -624,6 +643,7 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
           negative: 0,
           scoreSum: 0,
           channels: { news: 0, social: 0, forum: 0 },
+          platforms: Object.fromEntries(PLATFORMS.map((p) => [p, 0])),
           sampleIds: [],
         });
       }
@@ -632,6 +652,7 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
       st[label] += 1;
       st.scoreSum += score;
       st.channels[channel] += 1;
+      st.platforms[platform] += 1;
       if (st.sampleIds.length < 8) st.sampleIds.push(id);
     }
 
@@ -641,6 +662,7 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
       snippet: item.snippet || '',
       url: item.url || '',
       source: srcName,
+      platform,
       channel,
       publishedAt: item.publishedAt || new Date().toISOString(),
       lang: item.lang || normLang,
@@ -673,7 +695,6 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
     const avgScore = t.count > 0 ? Number((t.scoreSum / t.count).toFixed(3)) : 0;
     const balanceNet =
       t.count > 0 ? Math.round(((t.positive - t.negative) / t.count) * 100) : 0;
-    // Blend count balance with rounded avgScore when count balance is 0 so tile label and score always agree
     const netSentiment =
       balanceNet !== 0 ? balanceNet : Math.round(avgScore * 100);
     let dominant = 'neutral';
@@ -690,6 +711,7 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
       netSentiment,
       dominant,
       channels: t.channels,
+      platforms: t.platforms,
       sampleIds: t.sampleIds,
     };
   });
@@ -777,6 +799,19 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
     avgScore: c.total > 0 ? Number((scoreSum / c.total).toFixed(3)) : 0,
   }));
 
+  const platforms = PLATFORMS.map((pKey) => {
+    const { scoreSum, ...p } = platformCounts[pKey];
+    const ppct = (v) => (p.total > 0 ? Math.round((v / p.total) * 100) : 0);
+    return {
+      ...p,
+      positivePct: ppct(p.positive),
+      neutralPct: ppct(p.neutral),
+      negativePct: ppct(p.negative),
+      avgScore: p.total > 0 ? Number((scoreSum / p.total).toFixed(3)) : 0,
+      netSentiment: p.total > 0 ? Math.round(((p.positive - p.negative) / p.total) * 100) : 0,
+    };
+  });
+
   const topSources = Array.from(sourceStats.values())
     .sort((a, b) => b.total - a.total || Math.abs(b.scoreSum) - Math.abs(a.scoreSum))
     .slice(0, 10)
@@ -797,6 +832,7 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
       maxOffDiag,
     },
     timeline,
+    platforms,
     channels,
     topSources,
     mentions: enriched.map(({ termKeys, ...rest }) => ({

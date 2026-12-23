@@ -443,6 +443,10 @@ export const BOILERPLATE_TERMS = new Set([
   'official', 'channel', 'thread', 'comment', 'comments', 'reply', 'retweet',
   'share', 'follow', 'subscribe', 'click', 'link', 'nbsp', 'ldquo', 'rdquo', 'rsquo',
   'lsquo', 'mdash', 'ndash', 'apos', '2024', '2025', '2026', '2027',
+  'youtube', 'instagram', 'threads', 'twitter', 'reddit', 'tiktok',
+  'shorts', 'reels', 'reel', 'tweet', 'tweets', 'subreddit', 'viral',
+  'netizen', 'warganet', 'youtuber', 'tiktoker', 'influencer', 'hashtag',
+  'ig', 'yt', 'fb', 'meta', 'post', 'posts',
 ]);
 
 export const STOPWORDS = {

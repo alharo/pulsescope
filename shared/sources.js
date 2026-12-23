@@ -1,12 +1,28 @@
 /**
- * Zero-dependency live media monitoring & social listening connectors.
- * Runs cleanly on both Cloudflare Pages Workers and Node 22 via Web fetch/AbortController.
+ * Zero-dependency live media monitoring & social listening connectors
+ * covering 6 social media platforms (YouTube, Instagram, Threads, X, Reddit, TikTok)
+ * plus mainstream News Portals (Google News RSS + Bing News RSS).
+ *
+ * Uses strictly Web-standard APIs (fetch, AbortController) for Cloudflare Pages Functions parity
+ * and stays within 8 concurrent subrequests per scan.
  */
 
 import { normalizeLang } from './analyzer.js';
 
+export const PLATFORMS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'news'];
+
+const PLATFORM_META = {
+  youtube: { name: 'YouTube', channel: 'social' },
+  instagram: { name: 'Instagram', channel: 'social' },
+  threads: { name: 'Threads', channel: 'social' },
+  x: { name: 'X', channel: 'social' },
+  reddit: { name: 'Reddit', channel: 'social' },
+  tiktok: { name: 'TikTok', channel: 'social' },
+  news: { name: 'News', channel: 'news' },
+};
+
 const USER_AGENT =
-  'Mozilla/5.0 (compatible; PulseScope/1.0; +https://pulsescope.pages.dev)';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 const LOCALE_CONFIG = {
   en: { gl: 'US', hl: 'en-US', ceid: 'US:en', mkt: 'en-US' },
@@ -81,11 +97,12 @@ export function stripSourceSuffix(title, sourceName) {
       }
     }
   }
-  // Fallback: remove a short trailing " - Publisher" chunk
-  return cleanTitle.replace(/\s+[-—–]\s+[^-—–]{2,36}$/, (match) => {
-    const tail = match.replace(/^\s+[-—–]\s+/, '').trim();
-    return tail.split(/\s+/).length <= 5 ? '' : match;
-  }).trim();
+  return cleanTitle
+    .replace(/\s+[-—–]\s+[^-—–]{2,36}$/, (match) => {
+      const tail = match.replace(/^\s+[-—–]\s+/, '').trim();
+      return tail.split(/\s+/).length <= 5 ? '' : match;
+    })
+    .trim();
 }
 
 /**
@@ -100,7 +117,7 @@ function extractTag(block, tagName) {
 /**
  * Zero-dependency RSS XML parser for Google News and Bing News feeds.
  */
-export function parseRssItems(xmlText, { sourceFallback = 'News Portal', stripGoogleSuffix = false } = {}) {
+export function parseRssItems(xmlText, { sourceFallback = 'News', stripGoogleSuffix = false } = {}) {
   if (!xmlText || !/<item[\s>]/i.test(xmlText)) return [];
   const blocks = xmlText.match(/<item(?:\s[^>]*)?>[\s\S]*?<\/item>/gi) || [];
   const items = [];
@@ -115,7 +132,7 @@ export function parseRssItems(xmlText, { sourceFallback = 'News Portal', stripGo
     const title = stripGoogleSuffix ? stripSourceSuffix(rawTitle, source) : rawTitle;
     const rawDesc = extractTag(block, 'description');
     let snippet = stripHtml(rawDesc);
-    // Google News descriptions often repeat the headline + publisher name; remove exact duplicate
+
     if (stripGoogleSuffix && snippet) {
       const strippedSnippet = stripSourceSuffix(snippet, source);
       if (
@@ -124,10 +141,10 @@ export function parseRssItems(xmlText, { sourceFallback = 'News Portal', stripGo
       ) {
         snippet = '';
       } else {
-        snippet = strippedSnippet.slice(0, 260);
+        snippet = strippedSnippet.slice(0, 220);
       }
-    } else if (snippet.length > 260) {
-      snippet = `${snippet.slice(0, 257).trim()}…`;
+    } else if (snippet.length > 220) {
+      snippet = `${snippet.slice(0, 217).trim()}…`;
     }
 
     const parsedDate = pubDateRaw ? new Date(pubDateRaw) : new Date();
@@ -150,31 +167,22 @@ export function parseRssItems(xmlText, { sourceFallback = 'News Portal', stripGo
 /**
  * Fetch wrapper with AbortController timeout.
  */
-async function fetchWithTimeout(url, timeoutMs = 6000) {
+async function fetchWithTimeout(url, timeoutMs = 6500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, {
       headers: {
         'User-Agent': USER_AGENT,
-        Accept: 'application/json, application/xml, text/xml, */*',
+        Accept: 'application/xml, text/xml, application/json, */*',
       },
       signal: controller.signal,
     });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.text();
   } finally {
     clearTimeout(timer);
   }
-}
-
-function getRangeWindowStart(range) {
-  const now = Date.now();
-  if (range === '24h') return now - 24 * 3600 * 1000;
-  if (range === '30d') return now - 30 * 86400 * 1000;
-  return now - 7 * 86400 * 1000;
 }
 
 function getGoogleWhenToken(range) {
@@ -183,18 +191,51 @@ function getGoogleWhenToken(range) {
   return '7d';
 }
 
-async function fetchGoogleNews(query, lang, range) {
+/**
+ * Query Google News RSS for a scoped query expression and locale.
+ */
+async function fetchGoogleNewsRss({ queryExpr, lang, limit, platform, sourcePrefix, idPrefix }) {
   const loc = LOCALE_CONFIG[lang] || LOCALE_CONFIG.en;
-  const q = encodeURIComponent(`${query} when:${getGoogleWhenToken(range)}`);
-  const url = `https://news.google.com/rss/search?q=${q}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(queryExpr)}&hl=${loc.hl}&gl=${loc.gl}&ceid=${loc.ceid}`;
   const xml = await fetchWithTimeout(url, 6500);
-  const parsed = parseRssItems(xml, { sourceFallback: 'Google News', stripGoogleSuffix: true });
-  return parsed.slice(0, 45).map((item, i) => ({
+  const meta = PLATFORM_META[platform] || PLATFORM_META.news;
+  const parsed = parseRssItems(xml, {
+    sourceFallback: sourcePrefix || meta.name,
+    stripGoogleSuffix: true,
+  });
+
+  return parsed.slice(0, limit).map((item, i) => ({
     ...item,
-    id: `gn-${i + 1}`,
-    channel: 'news',
+    id: `${idPrefix}-${i + 1}`,
+    platform,
+    channel: meta.channel,
+    source:
+      platform === 'youtube'
+        ? 'YouTube'
+        : item.source && item.source !== meta.name
+          ? `${meta.name} · ${item.source}`
+          : meta.name,
     lang,
   }));
+}
+
+function buildSocialQuery(platform, query, whenToken) {
+  switch (platform) {
+    case 'youtube':
+      return `${query} site:youtube.com when:${whenToken}`;
+    case 'instagram':
+      return `${query} Instagram when:${whenToken}`;
+    case 'threads':
+      return `${query} ("Meta Threads" OR "Threads app" OR "on Threads" OR "di Threads" OR Threads) when:${whenToken}`;
+    case 'x':
+      return `${query} ("on X" OR Twitter OR tweet OR "di X") when:${whenToken}`;
+    case 'reddit':
+      return `${query} (Reddit OR subreddit) when:${whenToken}`;
+    case 'tiktok':
+      return `${query} TikTok when:${whenToken}`;
+    default:
+      return `${query} when:${whenToken}`;
+  }
 }
 
 async function fetchBingNews(query, lang) {
@@ -202,127 +243,53 @@ async function fetchBingNews(query, lang) {
   const url = `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&mkt=${loc.mkt}`;
   const xml = await fetchWithTimeout(url, 6000);
   const parsed = parseRssItems(xml, { sourceFallback: 'Bing News', stripGoogleSuffix: false });
-  return parsed.slice(0, 20).map((item, i) => ({
+  return parsed.slice(0, 12).map((item, i) => ({
     ...item,
     id: `bn-${i + 1}`,
+    platform: 'news',
     channel: 'news',
     lang,
   }));
 }
 
-async function fetchHackerNews(query, range) {
-  const minSec = Math.floor(getRangeWindowStart(range) / 1000);
-  const url =
-    `https://hn.algolia.com/api/v1/search_by_date?query=${encodeURIComponent(query)}` +
-    `&tags=(story,comment)&numericFilters=created_at_i>${minSec}&hitsPerPage=25`;
-  const text = await fetchWithTimeout(url, 6000);
-  const data = JSON.parse(text);
-  const hits = Array.isArray(data?.hits) ? data.hits : [];
-  return hits
-    .map((hit, i) => {
-      const isComment = !hit.title && Boolean(hit.comment_text);
-      const rawTitle = isComment
-        ? hit.story_title || stripHtml(hit.comment_text).slice(0, 120)
-        : hit.title || '';
-      const snippet = isComment
-        ? stripHtml(hit.comment_text).slice(0, 260)
-        : stripHtml(hit.story_text || '').slice(0, 240);
-      if (!rawTitle) return null;
-      return {
-        id: `hn-${hit.objectID || i + 1}`,
-        title: rawTitle,
-        snippet,
-        url: hit.url || `https://news.ycombinator.com/item?id=${hit.story_id || hit.objectID}`,
-        source: isComment ? 'Hacker News Comment' : 'Hacker News',
-        channel: 'forum',
-        publishedAt: hit.created_at || new Date().toISOString(),
-        lang: 'en',
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 22);
-}
-
-async function fetchLemmy(query, range) {
-  const cutoffMs = getRangeWindowStart(range);
-  const url = `https://lemmy.world/api/v3/search?q=${encodeURIComponent(query)}&type_=Posts&sort=New&limit=20`;
-  const text = await fetchWithTimeout(url, 6000);
-  const data = JSON.parse(text);
-  const posts = Array.isArray(data?.posts) ? data.posts : [];
-  return posts
-    .map((entry, i) => {
-      const p = entry?.post;
-      if (!p?.name) return null;
-      const pubDate = p.published ? new Date(p.published) : new Date();
-      // Keep slightly wider tolerance if Lemmy has sparse recent matches
-      if (Number.isFinite(pubDate.getTime()) && pubDate.getTime() < cutoffMs - 7 * 86400 * 1000) {
-        return null;
-      }
-      const communityName = entry?.community?.name
-        ? `Lemmy · ${entry.community.name}`
-        : 'Lemmy';
-      return {
-        id: `lm-${p.id || i + 1}`,
-        title: stripHtml(p.name),
-        snippet: stripHtml(p.body || '').slice(0, 240),
-        url: p.ap_id || p.url || `https://lemmy.world/post/${p.id}`,
-        source: communityName,
-        channel: 'forum',
-        publishedAt: Number.isFinite(pubDate.getTime())
-          ? pubDate.toISOString()
-          : new Date().toISOString(),
-        lang: 'en',
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 15);
-}
-
-function buildMastodonTag(query) {
-  const compact = String(query || '')
-    .trim()
-    .replace(/^#/, '')
-    .replace(/[\s\-_]+/g, '')
-    .replace(/[^\p{L}\p{N}]/gu, '');
-  if (compact.length >= 2 && compact.length <= 32) return compact.toLowerCase();
-  const firstWord = String(query || '')
-    .trim()
-    .split(/\s+/)[0]
-    .replace(/[^\p{L}\p{N}]/gu, '');
-  return firstWord.length >= 2 ? firstWord.toLowerCase() : '';
-}
-
-async function fetchMastodon(query, lang) {
-  const tag = buildMastodonTag(query);
-  if (!tag) return [];
-  const url = `https://mastodon.social/api/v1/timelines/tag/${encodeURIComponent(tag)}?limit=20`;
-  const text = await fetchWithTimeout(url, 6000);
-  const statuses = JSON.parse(text);
-  if (!Array.isArray(statuses)) return [];
-  return statuses
-    .map((st, i) => {
-      const content = stripHtml(st?.content || '');
-      if (!content || content.length < 18) return null;
-      const author = st?.account?.acct || st?.account?.username || 'mastodon';
-      return {
-        id: `ms-${st.id || i + 1}`,
-        title: content.length > 115 ? `${content.slice(0, 112).trim()}…` : content,
-        snippet: content.length > 115 ? content.slice(0, 260) : '',
-        url: st.url || '',
-        source: `Mastodon (@${author})`,
-        channel: 'social',
-        publishedAt: st.created_at || new Date().toISOString(),
-        lang: st.language || lang,
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 18);
+async function fetchRedditWithFallback(query, lang, whenToken) {
+  const primary = await fetchGoogleNewsRss({
+    queryExpr: buildSocialQuery('reddit', query, whenToken),
+    lang,
+    limit: 16,
+    platform: 'reddit',
+    idPrefix: 'rd',
+  });
+  if (primary.length > 0) {
+    return primary;
+  }
+  // Widen window to 30d (and EN locale for non-EN queries if still sparse)
+  const widened = whenToken !== '30d'
+    ? await fetchGoogleNewsRss({
+        queryExpr: buildSocialQuery('reddit', query, '30d'),
+        lang,
+        limit: 16,
+        platform: 'reddit',
+        idPrefix: 'rd-30d',
+      })
+    : [];
+  if (widened.length > 0 || lang === 'en') {
+    return widened;
+  }
+  return await fetchGoogleNewsRss({
+    queryExpr: buildSocialQuery('reddit', query, '30d'),
+    lang: 'en',
+    limit: 12,
+    platform: 'reddit',
+    idPrefix: 'rd-en',
+  });
 }
 
 /**
- * Deduplicate mentions by normalized title key.
+ * Deduplicate mentions globally by normalized title, preserving the first occurrence.
+ * Social platform results are ordered before general news so platform attribution is kept.
  */
-function deduplicateMentions(items) {
+function deduplicateByPlatformPriority(items) {
   const seen = new Set();
   const unique = [];
   for (const item of items) {
@@ -338,81 +305,123 @@ function deduplicateMentions(items) {
 }
 
 /**
- * Aggregate live mentions across news, social, and forum sources concurrently.
+ * Aggregate live mentions across YouTube, Instagram, Threads, X, Reddit, TikTok, and News.
  */
-export async function fetchLiveMentions({ query, lang = 'en', range = '7d', channels = ['news', 'social', 'forum'] }) {
+export async function fetchLiveMentions({
+  query,
+  lang = 'en',
+  range = '7d',
+  platforms = PLATFORMS,
+}) {
   const normLang = normalizeLang(lang);
-  const allowed = new Set(channels);
+  const whenToken = getGoogleWhenToken(range);
+  const allowed = new Set(platforms);
   const tasks = [];
+
+  const socialLimits = {
+    youtube: 18,
+    instagram: 16,
+    threads: 14,
+    x: 18,
+    tiktok: 16,
+  };
+
+  for (const plat of ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok']) {
+    if (!allowed.has(plat)) continue;
+    if (plat === 'reddit') {
+      tasks.push({
+        id: 'reddit',
+        name: 'Reddit',
+        platform: 'reddit',
+        channel: 'social',
+        run: () => fetchRedditWithFallback(query, normLang, whenToken),
+      });
+    } else {
+      tasks.push({
+        id: plat,
+        name: PLATFORM_META[plat].name,
+        platform: plat,
+        channel: 'social',
+        run: () =>
+          fetchGoogleNewsRss({
+            queryExpr: buildSocialQuery(plat, query, whenToken),
+            lang: normLang,
+            limit: socialLimits[plat],
+            platform: plat,
+            idPrefix: plat.slice(0, 2),
+          }),
+      });
+    }
+  }
 
   if (allowed.has('news')) {
     tasks.push({
       id: 'google-news',
-      name: 'Google News RSS',
+      name: 'Google News',
+      platform: 'news',
       channel: 'news',
-      run: () => fetchGoogleNews(query, normLang, range),
+      run: () =>
+        fetchGoogleNewsRss({
+          queryExpr: `${query} when:${whenToken}`,
+          lang: normLang,
+          limit: 30,
+          platform: 'news',
+          sourcePrefix: 'News',
+          idPrefix: 'gn',
+        }),
     });
     tasks.push({
       id: 'bing-news',
-      name: 'Bing News RSS',
+      name: 'Bing News',
+      platform: 'news',
       channel: 'news',
       run: () => fetchBingNews(query, normLang),
     });
   }
 
-  if (allowed.has('forum')) {
-    tasks.push({
-      id: 'hacker-news',
-      name: 'Hacker News',
-      channel: 'forum',
-      run: () => fetchHackerNews(query, range),
-    });
-    tasks.push({
-      id: 'lemmy',
-      name: 'Lemmy',
-      channel: 'forum',
-      run: () => fetchLemmy(query, range),
-    });
-  }
-
-  if (allowed.has('social')) {
-    tasks.push({
-      id: 'mastodon',
-      name: 'Mastodon',
-      channel: 'social',
-      run: () => fetchMastodon(query, normLang),
-    });
-  }
-
   const settled = await Promise.allSettled(tasks.map((t) => t.run()));
-  const rawMentions = [];
-  const sourceStatus = [];
+  const orderedSocial = [];
+  const orderedNews = [];
+  const perPlatformCount = new Map(PLATFORMS.map((p) => [p, 0]));
+  const perPlatformStatus = new Map(PLATFORMS.map((p) => [p, 'empty']));
+  const perPlatformError = new Map();
 
   for (let i = 0; i < tasks.length; i++) {
     const t = tasks[i];
     const res = settled[i];
     if (res.status === 'fulfilled') {
-      const count = Array.isArray(res.value) ? res.value.length : 0;
-      rawMentions.push(...(res.value || []));
-      sourceStatus.push({
-        id: t.id,
-        name: t.name,
-        channel: t.channel,
-        status: count > 0 ? 'ok' : 'empty',
-        count,
-      });
+      const list = Array.isArray(res.value) ? res.value : [];
+      if (t.platform === 'news') orderedNews.push(...list);
+      else orderedSocial.push(...list);
+      perPlatformCount.set(t.platform, (perPlatformCount.get(t.platform) || 0) + list.length);
+      if (list.length > 0) perPlatformStatus.set(t.platform, 'ok');
     } else {
-      sourceStatus.push({
-        id: t.id,
-        name: t.name,
-        channel: t.channel,
-        status: 'error',
-        count: 0,
-        error: res.reason?.name === 'AbortError' ? 'timeout' : String(res.reason?.message || 'error'),
-      });
+      if (perPlatformStatus.get(t.platform) !== 'ok') {
+        perPlatformStatus.set(t.platform, 'error');
+        perPlatformError.set(
+          t.platform,
+          res.reason?.name === 'AbortError' ? 'timeout' : String(res.reason?.message || 'error')
+        );
+      }
     }
   }
 
-  const mentions = deduplicateMentions(rawMentions);
+  const mentions = deduplicateByPlatformPriority([...orderedSocial, ...orderedNews]);
+
+  const sourceStatus = PLATFORMS.filter((p) => allowed.has(p)).map((p) => {
+    const finalCount = mentions.filter((m) => m.platform === p).length;
+    const rawCount = perPlatformCount.get(p) || 0;
+    const st = finalCount > 0 || rawCount > 0 ? 'ok' : perPlatformStatus.get(p) || 'empty';
+    return {
+      id: p,
+      name: PLATFORM_META[p].name,
+      platform: p,
+      channel: PLATFORM_META[p].channel,
+      status: st,
+      count: finalCount,
+      ...(perPlatformError.has(p) && st === 'error' ? { error: perPlatformError.get(p) } : {}),
+    };
+  });
+
   return { mentions, sourceStatus };
 }

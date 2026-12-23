@@ -1,15 +1,14 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { getTranslation, LANGUAGE_OPTIONS, TRENDING_PRESETS } from './i18n/translations.js';
-import { exportReportCsv, exportReportJson } from './utils/exportData.js';
+import { exportReportCsv } from './utils/exportData.js';
 import Header from './components/Header.jsx';
-import QueryStudio from './components/QueryStudio.jsx';
-import CrisisBanner from './components/CrisisBanner.jsx';
 import KpiStrip from './components/KpiStrip.jsx';
 import SentimentHeatmap from './components/SentimentHeatmap.jsx';
 import TrendTimeline from './components/TrendTimeline.jsx';
-import ChannelBreakdown from './components/ChannelBreakdown.jsx';
+import PlatformSentiment from './components/PlatformSentiment.jsx';
 import MentionFeed from './components/MentionFeed.jsx';
-import ReferenceDrawer from './components/ReferenceDrawer.jsx';
+import MethodologyDrawer from './components/MethodologyDrawer.jsx';
+import { PLATFORM_DISPLAY } from './components/PlatformIcon.jsx';
 
 export default function App() {
   const [uiLang, setUiLang] = useState('en');
@@ -17,7 +16,6 @@ export default function App() {
   const [queryInput, setQueryInput] = useState('Electric Vehicles');
   const [activeQuery, setActiveQuery] = useState('Electric Vehicles');
   const [range, setRange] = useState('7d');
-  const [channelFilter, setChannelFilter] = useState('all');
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -25,156 +23,155 @@ export default function App() {
 
   const [selectedTerm, setSelectedTerm] = useState(null);
   const [selectedCellFilter, setSelectedCellFilter] = useState(null);
+  const [selectedPlatform, setSelectedPlatform] = useState(null);
   const [sentimentFilter, setSentimentFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('newest');
   const [feedSearch, setFeedSearch] = useState('');
-  const [visibleCount, setVisibleCount] = useState(14);
+
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const abortRef = useRef(null);
   const t = useMemo(() => getTranslation(uiLang), [uiLang]);
-
+  const presets = TRENDING_PRESETS[uiLang] || TRENDING_PRESETS.en;
   const effectiveSourceLang = sourceLangMode === 'auto' ? uiLang : sourceLangMode;
 
-  // Keep <html lang="" dir=""> synchronized for Arabic RTL and multilingual font selection
   useEffect(() => {
     const meta = LANGUAGE_OPTIONS.find((opt) => opt.code === uiLang) || LANGUAGE_OPTIONS[0];
     document.documentElement.lang = meta.code;
     document.documentElement.dir = meta.dir;
   }, [uiLang]);
 
-  const clearItemFilters = useCallback(() => {
-    setSelectedTerm(null);
-    setSelectedCellFilter(null);
-    setSentimentFilter('all');
-    setFeedSearch('');
-    setVisibleCount(14);
+  useEffect(() => {
+    const handleFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
   }, []);
 
-  const runMonitor = useCallback(
-    async ({ query, lang, winRange, channels, demo = false }) => {
-      const trimmed = String(query || '').trim();
-      if (!demo && !trimmed) return;
+  const clearAllFilters = useCallback(() => {
+    setSelectedTerm(null);
+    setSelectedCellFilter(null);
+    setSelectedPlatform(null);
+    setSentimentFilter('all');
+    setFeedSearch('');
+  }, []);
 
-      if (abortRef.current) abortRef.current.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
+  const runMonitor = useCallback(async ({ query, lang, winRange, demo = false }) => {
+    const trimmed = String(query || '').trim();
+    if (!demo && !trimmed) return;
 
-      setLoading(true);
-      setError('');
-      setSelectedTerm(null);
-      setSelectedCellFilter(null);
-      setVisibleCount(14);
+    if (abortRef.current) abortRef.current.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
+    setLoading(true);
+    setError('');
+    setSelectedTerm(null);
+    setSelectedCellFilter(null);
+    setSelectedPlatform(null);
+
+    try {
+      const params = new URLSearchParams({ q: trimmed, lang, range: winRange });
+      if (demo) params.set('demo', '1');
+
+      const res = await fetch(`/api/monitor?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const rawText = await res.text();
+      let payload = null;
       try {
-        const params = new URLSearchParams({
-          q: trimmed,
-          lang,
-          range: winRange,
-          channels,
-        });
-        if (demo) params.set('demo', '1');
-
-        const res = await fetch(`/api/monitor?${params.toString()}`, {
-          signal: controller.signal,
-        });
-        const rawText = await res.text();
-        let payload = null;
+        payload = JSON.parse(rawText);
+      } catch {
+        throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 100) || 'Invalid response'}`);
+      }
+      if (!res.ok || !payload?.ok) {
+        throw new Error(payload?.error || `HTTP ${res.status}`);
+      }
+      setData(payload);
+      setActiveQuery(payload.query || trimmed);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      if (demo) {
         try {
-          payload = JSON.parse(rawText);
+          const [{ getSampleDataset }, { analyzeMentions }] = await Promise.all([
+            import('../shared/sampleDatasets.js'),
+            import('../shared/analyzer.js'),
+          ]);
+          const startedAt = Date.now();
+          const sample = getSampleDataset(lang, trimmed);
+          const analysis = analyzeMentions(sample.mentions, sample.query, lang, winRange);
+          setData({
+            ok: true,
+            mode: 'sample',
+            runtime: 'client-fallback',
+            query: sample.query,
+            lang,
+            range: winRange,
+            latencyMs: Date.now() - startedAt,
+            generatedAt: new Date().toISOString(),
+            sourceStatus: sample.sourceStatus,
+            ...analysis,
+          });
+          setActiveQuery(sample.query);
+          setError('');
+          return;
         } catch {
-          throw new Error(`HTTP ${res.status}: ${rawText.slice(0, 120) || 'Invalid server response'}`);
-        }
-        if (!res.ok || !payload?.ok) {
-          throw new Error(payload?.error || `HTTP ${res.status}`);
-        }
-        setData(payload);
-        setActiveQuery(payload.query || trimmed);
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        if (demo) {
-          try {
-            const [{ getSampleDataset }, { analyzeMentions }] = await Promise.all([
-              import('../shared/sampleDatasets.js'),
-              import('../shared/analyzer.js'),
-            ]);
-            const startedAt = Date.now();
-            const sample = getSampleDataset(lang, trimmed);
-            const selectedChannels =
-              channels && channels !== 'all'
-                ? channels.split(',').map((s) => s.trim()).filter(Boolean)
-                : ['news', 'social', 'forum'];
-            const chSet = new Set(selectedChannels);
-            const filteredSample = sample.mentions.filter((m) => chSet.has(m.channel));
-            const analysis = analyzeMentions(filteredSample, sample.query, lang, winRange);
-            setData({
-              ok: true,
-              mode: 'sample',
-              runtime: 'client-fallback',
-              query: sample.query,
-              lang,
-              range: winRange,
-              channels: selectedChannels,
-              latencyMs: Date.now() - startedAt,
-              generatedAt: new Date().toISOString(),
-              sourceStatus: sample.sourceStatus.filter((s) => chSet.has(s.channel)),
-              ...analysis,
-            });
-            setActiveQuery(sample.query);
-            setError('');
-            return;
-          } catch {
-            // Fall through to showing original error
-          }
-        }
-        setError(err.message || 'Request failed');
-      } finally {
-        if (abortRef.current === controller) {
-          setLoading(false);
+          // Fall through to error message
         }
       }
-    },
-    []
-  );
+      setError(err.message || 'Request failed');
+    } finally {
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
-  // Initial live scan on mount
+  // Initial live load
   useEffect(() => {
-    runMonitor({
-      query: 'Electric Vehicles',
-      lang: 'en',
-      winRange: '7d',
-      channels: 'all',
-    });
+    runMonitor({ query: 'Electric Vehicles', lang: 'en', winRange: '7d' });
     return () => {
       if (abortRef.current) abortRef.current.abort();
     };
   }, [runMonitor]);
 
-  const handleUiLangChange = (nextLang) => {
-    setUiLang(nextLang);
+  // Optional 5-minute TV/LED wall auto-refresh
+  useEffect(() => {
+    if (!autoRefresh) return undefined;
+    const timer = setInterval(() => {
+      runMonitor({
+        query: activeQuery || queryInput,
+        lang: effectiveSourceLang,
+        winRange: range,
+        demo: data?.mode === 'sample',
+      });
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, activeQuery, queryInput, effectiveSourceLang, range, data?.mode, runMonitor]);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Fullscreen may be restricted in embedded preview
+    }
   };
 
   const handleSubmit = (rawQuery) => {
     const q = String(rawQuery || '').trim();
     if (!q) return;
     setActiveQuery(q);
-    runMonitor({
-      query: q,
-      lang: effectiveSourceLang,
-      winRange: range,
-      channels: channelFilter,
-    });
+    runMonitor({ query: q, lang: effectiveSourceLang, winRange: range });
   };
 
   const handleSelectPreset = (topic) => {
     setQueryInput(topic);
     setActiveQuery(topic);
-    runMonitor({
-      query: topic,
-      lang: effectiveSourceLang,
-      winRange: range,
-      channels: channelFilter,
-    });
+    runMonitor({ query: topic, lang: effectiveSourceLang, winRange: range });
   };
 
   const handleRangeChange = (nextRange) => {
@@ -183,7 +180,6 @@ export default function App() {
       query: activeQuery || queryInput,
       lang: effectiveSourceLang,
       winRange: nextRange,
-      channels: channelFilter,
       demo: data?.mode === 'sample',
     });
   };
@@ -195,18 +191,6 @@ export default function App() {
       query: activeQuery || queryInput,
       lang: nextLang,
       winRange: range,
-      channels: channelFilter,
-      demo: data?.mode === 'sample',
-    });
-  };
-
-  const handleChannelFilterChange = (nextChannel) => {
-    setChannelFilter(nextChannel);
-    runMonitor({
-      query: activeQuery || queryInput,
-      lang: effectiveSourceLang,
-      winRange: range,
-      channels: nextChannel,
       demo: data?.mode === 'sample',
     });
   };
@@ -215,13 +199,7 @@ export default function App() {
     const sampleQuery = TRENDING_PRESETS[effectiveSourceLang]?.[0] || activeQuery;
     setQueryInput(sampleQuery);
     setActiveQuery(sampleQuery);
-    runMonitor({
-      query: sampleQuery,
-      lang: effectiveSourceLang,
-      winRange: range,
-      channels: channelFilter,
-      demo: true,
-    });
+    runMonitor({ query: sampleQuery, lang: effectiveSourceLang, winRange: range, demo: true });
   };
 
   const handleSelectHeatmapTerm = (item) => {
@@ -231,7 +209,6 @@ export default function App() {
     }
     setSelectedCellFilter(null);
     setSelectedTerm(item);
-    setVisibleCount(14);
   };
 
   const handleSelectMatrixCell = (cellFilter) => {
@@ -245,22 +222,18 @@ export default function App() {
     }
     setSelectedTerm(null);
     setSelectedCellFilter(cellFilter);
-    setVisibleCount(14);
   };
 
-  const handleClickTag = (termText) => {
-    const match = (data?.relatedWords || []).find(
-      (w) => w.term.toLowerCase() === termText.toLowerCase() || w.key === termText.toLowerCase()
-    );
-    if (match) {
-      handleSelectHeatmapTerm(match);
-    } else {
-      setFeedSearch(termText);
-    }
+  const handleSelectPlatform = (platformKey) => {
+    setSelectedPlatform((prev) => (prev === platformKey ? null : platformKey));
   };
 
   const filteredMentions = useMemo(() => {
-    let list = Array.isArray(data?.mentions) ? [...data.mentions] : [];
+    let list = Array.isArray(data?.mentions) ? data.mentions : [];
+
+    if (selectedPlatform) {
+      list = list.filter((m) => m.platform === selectedPlatform);
+    }
 
     if (sentimentFilter !== 'all') {
       list = list.filter((m) => m.sentiment === sentimentFilter);
@@ -277,7 +250,7 @@ export default function App() {
         if (selectedCellFilter.kind === 'sentiment') {
           return m.sentiment === selectedCellFilter.field;
         }
-        return m.channel === selectedCellFilter.field;
+        return m.platform === selectedCellFilter.field;
       });
     } else if (selectedTerm) {
       const tk = selectedTerm.key.toLowerCase();
@@ -296,128 +269,157 @@ export default function App() {
       );
     }
 
-    if (sortBy === 'negative') {
-      list.sort((a, b) => a.score - b.score);
-    } else if (sortBy === 'positive') {
-      list.sort((a, b) => b.score - a.score);
-    } else {
-      list.sort(
-        (a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
-      );
-    }
-
     return list;
-  }, [data, sentimentFilter, selectedTerm, selectedCellFilter, feedSearch, sortBy]);
+  }, [data, selectedPlatform, sentimentFilter, selectedTerm, selectedCellFilter, feedSearch]);
+
+  const activePlatformLabel = selectedPlatform
+    ? selectedPlatform === 'news'
+      ? t.newsPlatform
+      : PLATFORM_DISPLAY[selectedPlatform]?.label || selectedPlatform
+    : '';
 
   return (
-    <div className="app-shell">
+    <div className="tv-wall">
       <Header
         lang={uiLang}
-        onLangChange={handleUiLangChange}
-        t={t}
+        onLangChange={setUiLang}
+        sourceLangMode={sourceLangMode}
+        onSourceLangModeChange={handleSourceLangModeChange}
+        queryInput={queryInput}
+        onQueryInputChange={setQueryInput}
+        onSubmit={handleSubmit}
+        range={range}
+        onRangeChange={handleRangeChange}
+        loading={loading}
         hasData={Boolean(data)}
+        autoRefresh={autoRefresh}
+        onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
+        onLoadSample={handleLoadSample}
         onExportCsv={() => exportReportCsv(data, filteredMentions)}
-        onExportJson={() => exportReportJson(data)}
-        onOpenDrawer={() => setDrawerOpen(true)}
+        onOpenMethodology={() => setDrawerOpen(true)}
+        t={t}
       />
 
-      <main className="container app-main">
-        <QueryStudio
-          uiLang={uiLang}
-          queryInput={queryInput}
-          onQueryInputChange={setQueryInput}
-          onSubmit={handleSubmit}
-          onSelectPreset={handleSelectPreset}
-          onLoadSample={handleLoadSample}
-          range={range}
-          onRangeChange={handleRangeChange}
-          sourceLangMode={sourceLangMode}
-          onSourceLangModeChange={handleSourceLangModeChange}
-          channelFilter={channelFilter}
-          onChannelFilterChange={handleChannelFilterChange}
-          loading={loading}
-          data={data}
-          t={t}
-        />
+      <div className="tv-substrip">
+        <div className="preset-row">
+          {presets.map((topic, idx) => (
+            <button
+              key={topic}
+              id={`preset-chip-${idx}`}
+              type="button"
+              className={`preset-chip ${activeQuery.toLowerCase() === topic.toLowerCase() ? 'active' : ''}`}
+              onClick={() => handleSelectPreset(topic)}
+              disabled={loading}
+            >
+              {topic}
+            </button>
+          ))}
+        </div>
 
-        {error && (
-          <div className="error-box" role="alert">
-            <span>
-              {t.errorPrefix} {error}
+        <div className="substrip-status mono">
+          {selectedPlatform && (
+            <span className="active-filter-chip">
+              {activePlatformLabel}
+              <button
+                type="button"
+                className="chip-clear-btn"
+                onClick={() => setSelectedPlatform(null)}
+                aria-label={t.clearFilter}
+              >
+                ×
+              </button>
             </span>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => handleSubmit(activeQuery || queryInput)}
+          )}
+          {loading && <span className="pulse-pill">{t.analyzingBtn}</span>}
+          {data && (
+            <>
+              <span
+                id="data-mode-badge"
+                className={`mode-pill ${data.mode === 'sample' ? 'sample' : 'live'}`}
               >
-                {t.retry}
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={handleLoadSample}
-              >
-                {t.loadSample}
-              </button>
-            </div>
+                <i className={`status-dot ${data.mode === 'sample' ? 'empty' : 'ok'}`} />
+                {data.mode === 'sample' ? t.modeSample : t.modeLive}
+              </span>
+              <span className="latency-text">{data.latencyMs}ms</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div className="error-strip" role="alert">
+          <span>
+            {t.errorPrefix} {error}
+          </span>
+          <div style={{ display: 'flex', gap: '0.4rem' }}>
+            <button
+              type="button"
+              className="btn btn-xs"
+              onClick={() => handleSubmit(activeQuery || queryInput)}
+            >
+              {t.retry}
+            </button>
+            <button type="button" className="btn btn-xs btn-primary" onClick={handleLoadSample}>
+              {t.sampleBtn}
+            </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {data && (
-          <>
-            <CrisisBanner alert={data.alert} uiLang={uiLang} t={t} />
-            <KpiStrip summary={data.summary} alert={data.alert} t={t} />
-            <SentimentHeatmap
-              relatedWords={data.relatedWords}
-              coOccurrence={data.coOccurrence}
-              selectedTerm={selectedTerm}
-              selectedCellFilter={selectedCellFilter}
-              onSelectTerm={handleSelectHeatmapTerm}
-              onSelectMatrixCell={handleSelectMatrixCell}
-              onClearTermFilter={clearItemFilters}
-              t={t}
-            />
+      {data && (
+        <main className="tv-main">
+          <KpiStrip
+            summary={data.summary}
+            alert={data.alert}
+            platforms={data.platforms}
+            uiLang={uiLang}
+            t={t}
+          />
 
-            <div className="analytics-row">
+          <div className="tv-grid">
+            <div className="tv-col">
+              <SentimentHeatmap
+                relatedWords={data.relatedWords}
+                coOccurrence={data.coOccurrence}
+                selectedTerm={selectedTerm}
+                selectedCellFilter={selectedCellFilter}
+                onSelectTerm={handleSelectHeatmapTerm}
+                onSelectMatrixCell={handleSelectMatrixCell}
+                onClearTermFilter={clearAllFilters}
+                t={t}
+              />
               <TrendTimeline timeline={data.timeline} t={t} />
-              <ChannelBreakdown
-                channels={data.channels}
-                topSources={data.topSources}
+            </div>
+
+            <div className="tv-col">
+              <PlatformSentiment
+                platforms={data.platforms}
+                selectedPlatform={selectedPlatform}
+                onSelectPlatform={handleSelectPlatform}
+                t={t}
+              />
+              <MentionFeed
+                mentions={filteredMentions}
+                totalCount={data.summary?.totalMentions || 0}
+                sentimentFilter={sentimentFilter}
+                onSentimentFilterChange={setSentimentFilter}
+                feedSearch={feedSearch}
+                onFeedSearchChange={setFeedSearch}
+                selectedTerm={selectedTerm}
+                selectedCellFilter={selectedCellFilter}
+                selectedPlatform={selectedPlatform}
+                onClearFilters={clearAllFilters}
+                onLoadSample={handleLoadSample}
                 t={t}
               />
             </div>
+          </div>
+        </main>
+      )}
 
-            <MentionFeed
-              mentions={filteredMentions}
-              totalCount={data.summary?.totalMentions || 0}
-              visibleCount={visibleCount}
-              onShowMore={() => setVisibleCount((c) => c + 14)}
-              sentimentFilter={sentimentFilter}
-              onSentimentFilterChange={setSentimentFilter}
-              sortBy={sortBy}
-              onSortByChange={setSortBy}
-              feedSearch={feedSearch}
-              onFeedSearchChange={setFeedSearch}
-              selectedTerm={selectedTerm}
-              selectedCellFilter={selectedCellFilter}
-              onClearTermFilter={clearItemFilters}
-              onClickTag={handleClickTag}
-              onLoadSample={handleLoadSample}
-              t={t}
-            />
-          </>
-        )}
-      </main>
-
-      <footer className="app-footer">
-        <div className="container footer-inner">
-          <span>{t.footerLeft}</span>
-          <span>{t.footerRight}</span>
-        </div>
-      </footer>
-
-      <ReferenceDrawer
+      <MethodologyDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         t={t}
