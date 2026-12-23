@@ -13,7 +13,7 @@
  *     2) Exact-quoted Bing News RSS enrichment (strictly keeping items that truly reference that platform).
  *     3) Cross-platform URL/text reclassification on general Bluesky, HN, Lemmy, and Mastodon results.
  *     4) Optional direct web-index API enrichment if env.SERPER_API_KEY or env.BRAVE_API_KEY is configured.
- *        Fallback: Google Programmable Search (env.GOOGLE_CSE_KEY + env.GOOGLE_CSE_CX, 100 free queries/day).
+ *        Fallback: Tavily Search API (env.TAVILY_API_KEY, 1,000 free credits/month).
  * - News: Bing News RSS (+ opportunistic Google News RSS only when not running on Cloudflare edge).
  *
  * Canonical platforms (8):
@@ -869,18 +869,30 @@ async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range
   return filterMentionsByRange(items, range);
 }
 
-async function fetchGoogleCseSite(query, lang, siteExpr, platformKey, cseKey, cseCx, range = '7d') {
-  const dr = { '24h': 'd1', '7d': 'w1', '30d': 'm1' }[range] || 'w1';
-  const url =
-    `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(cseKey)}&cx=${encodeURIComponent(cseCx)}` +
-    `&q=${encodeURIComponent(`${siteExpr} ${query}`)}&num=10&dateRestrict=${dr}&sort=date` +
-    `&lr=lang_${(LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).hl.split('-')[0]}`;
+async function fetchTavilySite(query, lang, includeDomains, platformKey, apiKey, range = '7d') {
+  const timeRange = { '24h': 'day', '7d': 'week', '30d': 'month' }[range] || 'week';
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const timer = setTimeout(() => controller.abort(), 5000);
   let text;
   try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        query,
+        search_depth: 'basic',
+        max_results: 10,
+        time_range: timeRange,
+        include_domains: includeDomains,
+        include_published_date: true,
+        include_answer: false,
+        include_raw_content: false,
+        include_images: false,
+      }),
       signal: controller.signal,
     });
     text = await res.text();
@@ -888,7 +900,8 @@ async function fetchGoogleCseSite(query, lang, siteExpr, platformKey, cseKey, cs
       let detail = '';
       try {
         const errJson = JSON.parse(text);
-        detail = errJson?.error?.message ? `: ${String(errJson.error.message).slice(0, 140)}` : '';
+        const msg = errJson?.detail?.error || errJson?.detail || errJson?.error || errJson?.message;
+        detail = msg ? `: ${String(msg).slice(0, 140)}` : '';
       } catch {
         /* ignore non-JSON body */
       }
@@ -898,24 +911,19 @@ async function fetchGoogleCseSite(query, lang, siteExpr, platformKey, cseKey, cs
     clearTimeout(timer);
   }
   const data = JSON.parse(text);
-  const results = Array.isArray(data?.items) ? data.items : [];
+  const results = Array.isArray(data?.results) ? data.results : [];
   const items = results
-    .map((it, i) => {
-      const meta = it.pagemap?.metatags?.[0] || {};
-      return {
-        id: `cse-${platformKey}-${i + 1}`,
-        title: stripHtml(it.title || ''),
-        snippet: stripHtml(it.snippet || '').slice(0, 220),
-        url: it.link || '',
-        source: PLATFORM_META[platformKey].name,
-        platform: platformKey,
-        channel: 'social',
-        publishedAt: parseFlexibleDateToIso(
-          meta['article:published_time'] || meta['og:updated_time'] || meta['og:published_time']
-        ),
-        lang,
-      };
-    })
+    .map((it, i) => ({
+      id: `tavily-${platformKey}-${i + 1}`,
+      title: stripHtml(it.title || ''),
+      snippet: stripHtml(it.content || '').slice(0, 220),
+      url: it.url || '',
+      source: PLATFORM_META[platformKey].name,
+      platform: platformKey,
+      channel: 'social',
+      publishedAt: parseFlexibleDateToIso(it.published_date),
+      lang,
+    }))
     .filter((x) => x.title);
   return filterMentionsByRange(items, range);
 }
@@ -1191,30 +1199,30 @@ export async function fetchLiveMentions({
     .sort((a, b) => a.count - b.count)
     .map((x) => x.platform);
 
-  // Phase 1.5: Google Programmable Search (free: 100 queries/day) as fallback when no paid
-  // search key is configured or all of them failed (e.g. Serper credits exhausted).
-  const cseReady = Boolean(env?.GOOGLE_CSE_KEY && env?.GOOGLE_CSE_CX);
+  // Phase 1.5: Tavily Search API (free tier: 1,000 credits/month, no card) as fallback when
+  // no paid search key is configured or all of them failed (e.g. Serper credits exhausted).
+  const tavilyReady = Boolean(env?.TAVILY_API_KEY);
   const paidStatuses = providerStatus.filter((p) => /^(serper|brave)-/.test(p.id));
   const paidDown =
     paidStatuses.length === 0
       ? !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY
       : paidStatuses.every((p) => p.status === 'error');
-  if (cseReady && paidDown && sparseSocial.length > 0) {
-    const cseSites = {
-      instagram: 'site:instagram.com',
-      threads: '(site:threads.net OR site:threads.com)',
-      x: 'site:x.com',
-      reddit: 'site:reddit.com',
-      tiktok: 'site:tiktok.com',
+  if (tavilyReady && paidDown && sparseSocial.length > 0) {
+    const tavilyDomains = {
+      instagram: ['instagram.com'],
+      threads: ['threads.net', 'threads.com'],
+      x: ['x.com', 'twitter.com'],
+      reddit: ['reddit.com'],
+      tiktok: ['tiktok.com'],
     };
-    const cseTasks = sparseSocial.map((p) => ({
-      id: `cse-${p}`,
-      label: `Google CSE ${PLATFORM_META[p].name}`,
-      run: () => fetchGoogleCseSite(query, normLang, cseSites[p], p, env.GOOGLE_CSE_KEY, env.GOOGLE_CSE_CX, range),
+    const tavilyTasks = sparseSocial.map((p) => ({
+      id: `tavily-${p}`,
+      label: `Tavily ${PLATFORM_META[p].name}`,
+      run: () => fetchTavilySite(query, normLang, tavilyDomains[p], p, env.TAVILY_API_KEY, range),
     }));
-    const cseSettled = await runWithConcurrency(cseTasks, 3);
-    cseTasks.forEach((t, i) => {
-      const r = cseSettled[i];
+    const tavilySettled = await runWithConcurrency(tavilyTasks, 3);
+    tavilyTasks.forEach((t, i) => {
+      const r = tavilySettled[i];
       if (r.status === 'fulfilled') {
         const list = Array.isArray(r.value) ? r.value : [];
         collected.push(...list);
@@ -1235,7 +1243,7 @@ export async function fetchLiveMentions({
     );
   }
 
-  if (sparseSocial.length > 0 && !cseReady && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
+  if (sparseSocial.length > 0 && !tavilyReady && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
     const domainMap = {
       instagram: 'instagram.com',
       threads: 'threads.com',
