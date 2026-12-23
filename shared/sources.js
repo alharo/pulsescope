@@ -13,6 +13,7 @@
  *     2) Exact-quoted Bing News RSS enrichment (strictly keeping items that truly reference that platform).
  *     3) Cross-platform URL/text reclassification on general Bluesky, HN, Lemmy, and Mastodon results.
  *     4) Optional direct web-index API enrichment if env.SERPER_API_KEY or env.BRAVE_API_KEY is configured.
+ *        Fallback: Google Programmable Search (env.GOOGLE_CSE_KEY + env.GOOGLE_CSE_CX, 100 free queries/day).
  * - News: Bing News RSS (+ opportunistic Google News RSS only when not running on Cloudflare edge).
  *
  * Canonical platforms (8):
@@ -868,6 +869,36 @@ async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range
   return filterMentionsByRange(items, range);
 }
 
+async function fetchGoogleCseSite(query, lang, siteExpr, platformKey, cseKey, cseCx, range = '7d') {
+  const dr = { '24h': 'd1', '7d': 'w1', '30d': 'm1' }[range] || 'w1';
+  const url =
+    `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(cseKey)}&cx=${encodeURIComponent(cseCx)}` +
+    `&q=${encodeURIComponent(`${siteExpr} ${query}`)}&num=10&dateRestrict=${dr}&sort=date` +
+    `&lr=lang_${(LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).hl.split('-')[0]}`;
+  const text = await fetchWithTimeout(url, { timeoutMs: 4000, accept: 'application/json' });
+  const data = JSON.parse(text);
+  const results = Array.isArray(data?.items) ? data.items : [];
+  const items = results
+    .map((it, i) => {
+      const meta = it.pagemap?.metatags?.[0] || {};
+      return {
+        id: `cse-${platformKey}-${i + 1}`,
+        title: stripHtml(it.title || ''),
+        snippet: stripHtml(it.snippet || '').slice(0, 220),
+        url: it.link || '',
+        source: PLATFORM_META[platformKey].name,
+        platform: platformKey,
+        channel: 'social',
+        publishedAt: parseFlexibleDateToIso(
+          meta['article:published_time'] || meta['og:updated_time'] || meta['og:published_time']
+        ),
+        lang,
+      };
+    })
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
+}
+
 async function fetchBraveSite(query, lang, siteExpr, platformKey, apiKey, range = '7d') {
   const freshness = getBraveFreshness(range);
   const url =
@@ -1137,7 +1168,51 @@ export async function fetchLiveMentions({
     .sort((a, b) => a.count - b.count)
     .map((x) => x.platform);
 
-  if (sparseSocial.length > 0 && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
+  // Phase 1.5: Google Programmable Search (free: 100 queries/day) as fallback when no paid
+  // search key is configured or all of them failed (e.g. Serper credits exhausted).
+  const cseReady = Boolean(env?.GOOGLE_CSE_KEY && env?.GOOGLE_CSE_CX);
+  const paidStatuses = providerStatus.filter((p) => /^(serper|brave)-/.test(p.id));
+  const paidDown =
+    paidStatuses.length === 0
+      ? !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY
+      : paidStatuses.every((p) => p.status === 'error');
+  if (cseReady && paidDown && sparseSocial.length > 0) {
+    const cseSites = {
+      instagram: 'site:instagram.com',
+      threads: '(site:threads.net OR site:threads.com)',
+      x: 'site:x.com',
+      reddit: 'site:reddit.com',
+      tiktok: 'site:tiktok.com',
+    };
+    const cseTasks = sparseSocial.map((p) => ({
+      id: `cse-${p}`,
+      label: `Google CSE ${PLATFORM_META[p].name}`,
+      run: () => fetchGoogleCseSite(query, normLang, cseSites[p], p, env.GOOGLE_CSE_KEY, env.GOOGLE_CSE_CX, range),
+    }));
+    const cseSettled = await runWithConcurrency(cseTasks, 3);
+    cseTasks.forEach((t, i) => {
+      const r = cseSettled[i];
+      if (r.status === 'fulfilled') {
+        const list = Array.isArray(r.value) ? r.value : [];
+        collected.push(...list);
+        providerStatus.push({ id: t.id, name: t.label, status: list.length > 0 ? 'ok' : 'empty', count: list.length });
+      } else {
+        providerStatus.push({
+          id: t.id,
+          name: t.label,
+          status: 'error',
+          count: 0,
+          error: r.reason?.name === 'AbortError' ? 'timeout' : String(r.reason?.message || 'error'),
+        });
+      }
+    });
+    deduped = filterMentionsByRange(
+      deduplicateByPriority(collected).filter((m) => allowed.has(m.platform)),
+      range
+    );
+  }
+
+  if (sparseSocial.length > 0 && !cseReady && !env?.SERPER_API_KEY && !env?.BRAVE_API_KEY) {
     const domainMap = {
       instagram: 'instagram.com',
       threads: 'threads.com',
