@@ -979,15 +979,15 @@ a:hover {
 .platform-list {
   display: flex;
   flex-direction: column;
-  gap: 0.28rem;
+  gap: 0.22rem;
 }
 
 .platform-row {
   display: grid;
-  grid-template-columns: 98px 34px 1fr 48px;
+  grid-template-columns: 108px 34px 1fr 48px;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.28rem 0.48rem;
+  gap: 0.45rem;
+  padding: 0.22rem 0.45rem;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   background: var(--bg-canvas);

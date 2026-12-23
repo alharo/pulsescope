@@ -7,6 +7,7 @@ export const PLATFORM_DISPLAY = {
   x: { label: 'X', short: 'X', color: '#0F172A' },
   reddit: { label: 'Reddit', short: 'RD', color: '#EA580C' },
   tiktok: { label: 'TikTok', short: 'TT', color: '#0D9488' },
+  open_social: { label: 'Social Web', short: 'SW', color: '#0284C7' },
   news: { label: 'News', short: 'NW', color: '#1B4D7A' },
 };
 
@@ -85,6 +86,14 @@ export default function PlatformIcon({ platform, size = 14 }) {
             strokeWidth="2.4"
             strokeLinecap="round"
           />
+        </svg>
+      );
+    case 'open_social':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" stroke={color} strokeWidth="2" />
+          <ellipse cx="12" cy="12" rx="4" ry="9" stroke={color} strokeWidth="1.7" />
+          <path d="M3.5 9H20.5M3.5 15H20.5" stroke={color} strokeWidth="1.6" />
         </svg>
       );
     default:

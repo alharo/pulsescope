@@ -275,7 +275,9 @@ export default function App() {
   const activePlatformLabel = selectedPlatform
     ? selectedPlatform === 'news'
       ? t.newsPlatform
-      : PLATFORM_DISPLAY[selectedPlatform]?.label || selectedPlatform
+      : selectedPlatform === 'open_social'
+        ? t.openSocialPlatform
+        : PLATFORM_DISPLAY[selectedPlatform]?.label || selectedPlatform
     : '';
 
   return (

@@ -7,7 +7,13 @@ import {
   tokenize,
   PLATFORMS,
 } from '../shared/analyzer.js';
-import { parseRssItems, stripSourceSuffix, decodeEntities } from '../shared/sources.js';
+import {
+  parseRssItems,
+  stripSourceSuffix,
+  decodeEntities,
+  classifyMentionPlatform,
+  parseYouTubeInitialData,
+} from '../shared/sources.js';
 
 test('English sentiment scoring and negation handling', () => {
   const pos = analyzeSentiment('Record breakthrough and strong growth boost EV adoption', 'en');
@@ -69,15 +75,16 @@ test('Related-word heatmap excludes query and social platform boilerplate, compu
     { id: '5', title: 'Reddit subreddit debate on battery recall costs', snippet: 'Warranty problem hurts owners', source: 'Reddit', platform: 'reddit', publishedAt: new Date(now - 5 * 3600e3).toISOString() },
     { id: '6', title: 'TikTok creator praises fast charging battery innovation', snippet: 'Reliable charging wins strong support', source: 'TikTok', platform: 'tiktok', publishedAt: new Date(now - 6 * 3600e3).toISOString() },
     { id: '7', title: 'News report: charging hub expansion creates clean jobs', snippet: 'Growth boosts adoption across cities', source: 'Global News', platform: 'news', publishedAt: new Date(now - 72 * 3600e3).toISOString() },
+    { id: '8', title: 'Bluesky discussion on home charging tariffs and battery savings', snippet: 'Community shares charging tips', source: 'Bluesky (@ev)', platform: 'open_social', publishedAt: new Date(now - 8 * 3600e3).toISOString() },
   ];
 
   const result = analyzeMentions(mentions, 'electric vehicle', 'en', '7d');
-  assert.equal(result.summary.totalMentions, 7);
+  assert.equal(result.summary.totalMentions, 8);
   assert.equal(result.alert.level, 'critical');
 
-  // Verify all 7 canonical platforms are present with counts summing to total
+  // Verify all 8 canonical platforms are present with counts summing to total
   assert.deepEqual(result.platforms.map((p) => p.platform), PLATFORMS);
-  assert.equal(result.platforms.reduce((s, p) => s + p.total, 0), 7);
+  assert.equal(result.platforms.reduce((s, p) => s + p.total, 0), 8);
   for (const p of result.platforms) {
     assert.equal(p.total, 1, `Expected 1 mention for platform ${p.platform}`);
   }
@@ -108,7 +115,38 @@ test('Related-word heatmap excludes query and social platform boilerplate, compu
   }
 
   assert.equal(result.timeline.length, 7);
-  assert.equal(result.timeline.reduce((acc, b) => acc + b.total, 0), 7);
+  assert.equal(result.timeline.reduce((acc, b) => acc + b.total, 0), 8);
+});
+
+test('classifyMentionPlatform and parseYouTubeInitialData extract accurate platforms', () => {
+  assert.equal(classifyMentionPlatform({ title: 'Viral video on TikTok shows new EV', url: 'https://example.com/a' }), 'tiktok');
+  assert.equal(classifyMentionPlatform({ title: 'Post on Instagram draws praise', url: 'https://example.com/b' }), 'instagram');
+  assert.equal(classifyMentionPlatform({ title: 'Debate on Threads app about price', url: 'https://example.com/c' }), 'threads');
+  assert.equal(classifyMentionPlatform({ title: 'Owners on r/electricvehicles compare range', url: 'https://example.com/d' }), 'reddit');
+  assert.equal(classifyMentionPlatform({ title: 'Announcement tweeted on X today', url: 'https://example.com/e' }), 'x');
+  assert.equal(classifyMentionPlatform({ title: 'Review clip', url: 'https://www.youtube.com/watch?v=abc' }), 'youtube');
+  assert.equal(classifyMentionPlatform({ title: 'Quarterly earnings beat expectations', url: 'https://reuters.com/story' }), 'news');
+
+  const fakeYt = {
+    contents: {
+      section: [
+        {
+          videoRenderer: {
+            videoId: 'abc123XYZ',
+            title: { runs: [{ text: 'Solid State Battery Test' }] },
+            ownerText: { runs: [{ text: 'AutoLab' }] },
+            publishedTimeText: { simpleText: '2 days ago' },
+            detailedMetadataSnippets: [{ snippetText: { runs: [{ text: 'Fast charging review' }] } }],
+          },
+        },
+      ],
+    },
+  };
+  const ytItems = parseYouTubeInitialData(fakeYt, 'en', 5);
+  assert.equal(ytItems.length, 1);
+  assert.equal(ytItems[0].platform, 'youtube');
+  assert.equal(ytItems[0].url, 'https://www.youtube.com/watch?v=abc123XYZ');
+  assert.equal(ytItems[0].source, 'YouTube · AutoLab');
 });
 
 test('RSS XML parser decodes entities and strips Google News publisher suffix', () => {

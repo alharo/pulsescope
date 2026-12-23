@@ -46,7 +46,7 @@ export default function KpiStrip({ summary, alert, platforms = [], uiLang = 'en'
         <div className="kpi-value-row">
           <span className="kpi-value mono">{summary.totalMentions}</span>
           <span className="kpi-meta mono">
-            {activePlatforms}/7 {t.kpiActivePlatforms}
+            {activePlatforms}/{platforms.length || 8} {t.kpiActivePlatforms}
           </span>
         </div>
       </div>

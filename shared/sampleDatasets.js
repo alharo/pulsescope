@@ -26,6 +26,7 @@ export function getSampleDataset(lang = 'en', query = '') {
       { title: 'First-year ownership review: lower maintenance costs and smooth acceleration', snippet: 'Real buyers celebrate affordable electricity bills and reliable winter software updates.', source: 'Reddit · r/electricvehicles', platform: 'reddit', channel: 'social', publishedAt: hoursAgo(7) },
       { title: 'Quick range test comparing compact electric SUVs in freezing rain', snippet: 'Battery efficiency surprised viewers with strong highway stability and fast cabin heat.', source: 'TikTok · AutoClips', platform: 'tiktok', channel: 'social', publishedAt: hoursAgo(9) },
       { title: 'Inside the newest solar-powered charging plaza opening downtown', snippet: 'Clean architecture, coffee lounge, and affordable off-peak rates win broad community praise.', source: 'Instagram · UrbanMobility', platform: 'instagram', channel: 'social', publishedAt: hoursAgo(12) },
+      { title: 'Bluesky thread: home charging tariffs finally dropping across suburbs', snippet: 'Owners celebrate cheaper overnight off-peak electricity plans.', source: 'Bluesky (@gridwatch.bsky.social)', platform: 'open_social', channel: 'social', publishedAt: hoursAgo(14) },
       { title: 'Are battery warranties enough to convince hesitant first-time buyers?', snippet: 'Resale value and replacement expenses spark balanced debate among commuters.', source: 'Threads · EVTalk', platform: 'threads', channel: 'social', publishedAt: hoursAgo(16) },
       { title: 'Recall warning issued over overheating charging port defect in older models', snippet: 'Safety regulators launch investigation following customer complaints and fire risks.', source: 'Metro Business', platform: 'news', channel: 'news', publishedAt: hoursAgo(20) },
       { title: 'European registrations surge to record monthly share despite tariff tensions', snippet: 'Strong incentives accelerate green transition even as trade dispute lingers.', source: 'Global Markets Daily', platform: 'news', channel: 'news', publishedAt: hoursAgo(26) },
@@ -105,6 +106,7 @@ export function getSampleDataset(lang = 'en', query = '') {
     x: 'X',
     reddit: 'Reddit',
     tiktok: 'TikTok',
+    open_social: 'Social Web',
     news: 'News',
   };
 

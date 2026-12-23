@@ -446,7 +446,7 @@ export const BOILERPLATE_TERMS = new Set([
   'youtube', 'instagram', 'threads', 'twitter', 'reddit', 'tiktok',
   'shorts', 'reels', 'reel', 'tweet', 'tweets', 'subreddit', 'viral',
   'netizen', 'warganet', 'youtuber', 'tiktoker', 'influencer', 'hashtag',
-  'ig', 'yt', 'fb', 'meta', 'post', 'posts',
+  'ig', 'yt', 'fb', 'meta', 'post', 'posts', 'bluesky', 'mastodon', 'bsky', 'lemmy',
 ]);
 
 export const STOPWORDS = {

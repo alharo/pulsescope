@@ -78,6 +78,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
   let mode = 'live';
   let mentions = [];
   let sourceStatus = [];
+  let providerStatus = [];
   let activeQuery = rawQuery;
 
   if (demo) {
@@ -96,6 +97,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     });
     mentions = live.mentions;
     sourceStatus = live.sourceStatus;
+    providerStatus = live.providerStatus || [];
   }
 
   const analysis = analyzeMentions(mentions, activeQuery, lang, range);
@@ -112,6 +114,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     latencyMs,
     generatedAt: new Date().toISOString(),
     sourceStatus,
+    providerStatus,
     ...analysis,
   });
 }

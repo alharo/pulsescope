@@ -134,7 +134,12 @@ export default function MentionFeed({
           <div className="mention-list">
             {mentions.slice(0, 60).map((m) => {
               const pMeta = PLATFORM_DISPLAY[m.platform] || { label: m.platform || 'News' };
-              const pLabel = m.platform === 'news' ? t.newsPlatform : pMeta.label;
+              const pLabel =
+                m.platform === 'news'
+                  ? t.newsPlatform
+                  : m.platform === 'open_social'
+                    ? t.openSocialPlatform
+                    : pMeta.label;
               const scoreSign = m.score > 0 ? '+' : '';
               return (
                 <article key={m.id} className="mention-item">

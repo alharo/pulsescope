@@ -6,7 +6,7 @@ import {
 } from '../utils/heatmapColors.js';
 import { PLATFORM_DISPLAY } from './PlatformIcon.jsx';
 
-const PLATFORM_COLS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'news'];
+const PLATFORM_COLS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'open_social', 'news'];
 
 export default function SentimentHeatmap({
   relatedWords = [],

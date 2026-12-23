@@ -19,7 +19,12 @@ export default function PlatformSentiment({
       <div className="platform-list">
         {ordered.map((item) => {
           const meta = PLATFORM_DISPLAY[item.platform] || { label: item.platform };
-          const label = item.platform === 'news' ? t.newsPlatform : meta.label;
+          const label =
+            item.platform === 'news'
+              ? t.newsPlatform
+              : item.platform === 'open_social'
+                ? t.openSocialPlatform
+                : meta.label;
           const isSelected = selectedPlatform === item.platform;
           const scoreClass =
             item.total === 0

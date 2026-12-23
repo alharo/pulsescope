@@ -19,7 +19,7 @@ import {
   SUPPORTED_LANGS,
 } from './lexicons.js';
 
-export const PLATFORMS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'news'];
+export const PLATFORMS = ['youtube', 'instagram', 'threads', 'x', 'reddit', 'tiktok', 'open_social', 'news'];
 
 const CJK_RUN_RE = /[\u4e00-\u9fff]{2,}/g;
 const UNICODE_WORD_RE = /[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu;
