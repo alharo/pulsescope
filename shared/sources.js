@@ -875,7 +875,28 @@ async function fetchGoogleCseSite(query, lang, siteExpr, platformKey, cseKey, cs
     `https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(cseKey)}&cx=${encodeURIComponent(cseCx)}` +
     `&q=${encodeURIComponent(`${siteExpr} ${query}`)}&num=10&dateRestrict=${dr}&sort=date` +
     `&lr=lang_${(LOCALE_CONFIG[lang] || LOCALE_CONFIG.en).hl.split('-')[0]}`;
-  const text = await fetchWithTimeout(url, { timeoutMs: 4000, accept: 'application/json' });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  let text;
+  try {
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    text = await res.text();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = JSON.parse(text);
+        detail = errJson?.error?.message ? `: ${String(errJson.error.message).slice(0, 140)}` : '';
+      } catch {
+        /* ignore non-JSON body */
+      }
+      throw new Error(`HTTP ${res.status}${detail}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
   const data = JSON.parse(text);
   const results = Array.isArray(data?.items) ? data.items : [];
   const items = results
