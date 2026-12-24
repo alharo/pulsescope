@@ -688,7 +688,9 @@ function computeCrisisAlert(summary, timeline) {
  * aggregates related-word sentiment heatmap, 10x10 co-occurrence matrix,
  * timeline, channel breakdown, top sources, summary KPIs, and crisis alert.
  */
-export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
+export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d', options = {}) {
+  const sentimentOverrides =
+    options?.sentimentOverrides instanceof Map ? options.sentimentOverrides : null;
   const normLang = normalizeLang(lang);
   const queryNorm = normalizeText(query || '', normLang);
   const queryTerms = new Set(tokenize(queryNorm, normLang));
@@ -724,7 +726,11 @@ export function analyzeMentions(rawMentions, query, lang = 'en', range = '7d') {
   const enriched = rawMentions.map((item, idx) => {
     const id = item.id || `m-${idx + 1}`;
     const fullText = `${item.title || ''}. ${item.snippet || ''}`;
-    const { score, label, matchedTerms } = analyzeSentiment(fullText, normLang);
+    const lex = analyzeSentiment(fullText, normLang);
+    const aiHit = sentimentOverrides?.get(id);
+    const score = aiHit ? aiHit.score : lex.score;
+    const label = aiHit ? aiHit.label : lex.label;
+    const matchedTerms = lex.matchedTerms;
     const platform = PLATFORMS.includes(item.platform) ? item.platform : 'news';
     const channel = ['news', 'social', 'forum'].includes(item.channel)
       ? item.channel

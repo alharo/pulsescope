@@ -7,6 +7,7 @@
 import { analyzeMentions, detectQueryLang, detectCorpusLang, normalizeLang, PLATFORMS } from './analyzer.js';
 import { fetchLiveMentions, fetchSupplementaryBingSocial, deduplicateByPriority, filterMentionsByRange } from './sources.js';
 import { getSampleDataset } from './sampleDatasets.js';
+import { scoreMentionsWithWorkersAI } from './aiSentiment.js';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -159,7 +160,17 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     }
   }
 
-  const analysis = analyzeMentions(mentions, activeQuery, effectiveLang, range);
+  let aiStatus = { enabled: false, scoredCount: 0, fallback: true };
+  let sentimentOverrides = null;
+  if (!demo && env?.AI && mentions.length > 0) {
+    const aiRes = await scoreMentionsWithWorkersAI(mentions, activeQuery, env.AI);
+    sentimentOverrides = aiRes.overrides;
+    aiStatus = aiRes.status;
+  }
+
+  const analysis = analyzeMentions(mentions, activeQuery, effectiveLang, range, {
+    sentimentOverrides,
+  });
   const latencyMs = Date.now() - startedAt;
 
   const response = jsonResponse({
@@ -173,6 +184,7 @@ export async function handleMonitorRequest(request, { runtime = 'cloudflare-page
     platformsFilter: selectedPlatforms,
     latencyMs,
     generatedAt: new Date().toISOString(),
+    aiStatus,
     sourceStatus,
     providerStatus,
     ...analysis,

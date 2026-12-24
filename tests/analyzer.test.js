@@ -9,6 +9,7 @@ import {
   tokenize,
   PLATFORMS,
 } from '../shared/analyzer.js';
+import { scoreMentionsWithWorkersAI } from '../shared/aiSentiment.js';
 import {
   parseRssItems,
   stripSourceSuffix,
@@ -537,4 +538,39 @@ test('disaster-relief CSR articles score positive while real crises and corrupti
   assert.equal(byId.csr1.sentiment, 'positive');
   assert.equal(byId.csr2.sentiment, 'positive');
   assert.equal(byId.crisis1.sentiment, 'negative');
+});
+
+test('scoreMentionsWithWorkersAI applies LLM overrides and falls back gracefully on error', async () => {
+  const nowIso = new Date().toISOString();
+  const sample = [
+    { id: 'ai-1', title: 'Sarcastic praise: wah mantap sekali antrean 3 jam', snippet: '', platform: 'x', channel: 'social', publishedAt: nowIso },
+    { id: 'ai-2', title: 'Program beasiswa pendidikan untuk keluarga mitra', snippet: '', platform: 'news', channel: 'news', publishedAt: nowIso },
+  ];
+  const mockAi = {
+    async run() {
+      return { response: '```json\n[{"i":0,"s":-0.75},{"i":1,"s":0.82}]\n```' };
+    },
+  };
+  const aiRes = await scoreMentionsWithWorkersAI(sample, 'Pertamina', mockAi);
+  assert.equal(aiRes.status.enabled, true);
+  assert.equal(aiRes.status.fallback, false);
+  assert.equal(aiRes.status.scoredCount, 2);
+
+  const analyzed = analyzeMentions(sample, 'Pertamina', 'id', '7d', {
+    sentimentOverrides: aiRes.overrides,
+  });
+  const byId = Object.fromEntries(analyzed.mentions.map((m) => [m.id, m]));
+  assert.equal(byId['ai-1'].sentiment, 'negative');
+  assert.equal(byId['ai-1'].score, -0.75);
+  assert.equal(byId['ai-2'].sentiment, 'positive');
+  assert.equal(byId['ai-2'].score, 0.82);
+
+  const failingAi = {
+    async run() {
+      throw new Error('quota exceeded');
+    },
+  };
+  const failRes = await scoreMentionsWithWorkersAI(sample, 'Pertamina', failingAi);
+  assert.equal(failRes.overrides, null);
+  assert.equal(failRes.status.fallback, true);
 });
