@@ -890,7 +890,7 @@ async function fetchMonidFreeSearchSite(query, lang, includeDomains, platformKey
           queryParams: {
             query,
             include_domains: includeDomains.join(','),
-            recency_minutes: String(recencyMinutes),
+            recency_minutes: recencyMinutes,
           },
         },
       }),
