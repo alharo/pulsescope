@@ -13,7 +13,7 @@
  *     2) Exact-quoted Bing News RSS enrichment (strictly keeping items that truly reference that platform).
  *     3) Cross-platform URL/text reclassification on general Bluesky, HN, Lemmy, and Mastodon results.
  *     4) Optional direct web-index API enrichment if env.SERPER_API_KEY or env.BRAVE_API_KEY is configured.
- *        Fallback chain: Tavily (TAVILY_API_KEY) -> Exa (EXA_API_KEY) -> SerpApi (SERPAPI_API_KEY).
+ *        Fallback chain: Monid (MONID_API_KEY, $0 free pool) -> Tavily -> Exa -> SerpApi.
  * - News: Bing News RSS (+ opportunistic Google News RSS only when not running on Cloudflare edge).
  *
  * Canonical platforms (8):
@@ -869,6 +869,80 @@ async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range
   return filterMentionsByRange(items, range);
 }
 
+async function fetchMonidFreeSearchSite(query, lang, includeDomains, platformKey, apiKey, range = '7d') {
+  const recencyMinutes = { '24h': 1440, '7d': 10080, '30d': 43200 }[range] || 10080;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  let text;
+  try {
+    const res = await fetch('https://api.monid.ai/v1/run', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        provider: 'tinyfish',
+        endpoint: '/free/search',
+        maxCost: 0,
+        input: {
+          queryParams: {
+            query,
+            include_domains: includeDomains.join(','),
+            recency_minutes: String(recencyMinutes),
+          },
+        },
+      }),
+      signal: controller.signal,
+    });
+    text = await res.text();
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const errJson = JSON.parse(text);
+        const msg = errJson?.message || errJson?.error || errJson?.errorCode;
+        detail = msg ? `: ${String(msg).slice(0, 140)}` : '';
+      } catch {
+        /* ignore non-JSON body */
+      }
+      throw new Error(`HTTP ${res.status}${detail}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = JSON.parse(text);
+  if (data?.status === 'BLOCKED' || data?.status === 'FAILED') {
+    throw new Error(String(data?.error || data?.message || data.status).slice(0, 140));
+  }
+  const out = data?.output ?? data?.result ?? data;
+  const results = Array.isArray(out)
+    ? out
+    : Array.isArray(out?.results)
+      ? out.results
+      : Array.isArray(out?.data?.results)
+        ? out.data.results
+        : Array.isArray(out?.items)
+          ? out.items
+          : [];
+  const items = results
+    .map((it, i) => ({
+      id: `monid-${platformKey}-${i + 1}`,
+      title: stripHtml(it.title || it.name || ''),
+      snippet: stripHtml(it.snippet || it.description || it.content || it.text || '').slice(0, 220),
+      url: it.url || it.link || '',
+      source: PLATFORM_META[platformKey].name,
+      platform: platformKey,
+      channel: 'social',
+      publishedAt: parseFlexibleDateToIso(
+        it.published_date || it.publishedAt || it.date || it.created_at
+      ),
+      lang,
+    }))
+    .filter((x) => x.title);
+  return filterMentionsByRange(items, range);
+}
+
 async function fetchTavilySite(query, lang, includeDomains, platformKey, apiKey, range = '7d') {
   const timeRange = { '24h': 'day', '7d': 'week', '30d': 'month' }[range] || 'week';
   const controller = new AbortController();
@@ -1335,6 +1409,13 @@ export async function fetchLiveMentions({
     tiktok: 'site:tiktok.com',
   };
   const fallbackChain = [
+    env?.MONID_API_KEY
+      ? {
+          key: 'monid',
+          label: 'Monid Free',
+          runPlatform: (p) => fetchMonidFreeSearchSite(query, normLang, fallbackDomains[p], p, env.MONID_API_KEY, range),
+        }
+      : null,
     env?.TAVILY_API_KEY
       ? {
           key: 'tavily',
