@@ -872,7 +872,7 @@ async function fetchSerperSite(query, lang, siteExpr, platformKey, apiKey, range
 async function fetchMonidFreeSearchSite(query, lang, includeDomains, platformKey, apiKey, range = '7d') {
   const recencyMinutes = { '24h': 1440, '7d': 10080, '30d': 43200 }[range] || 10080;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), 11000);
   let text;
   try {
     const res = await fetch('https://api.monid.ai/v1/run', {
@@ -1409,13 +1409,6 @@ export async function fetchLiveMentions({
     tiktok: 'site:tiktok.com',
   };
   const fallbackChain = [
-    env?.MONID_API_KEY
-      ? {
-          key: 'monid',
-          label: 'Monid Free',
-          runPlatform: (p) => fetchMonidFreeSearchSite(query, normLang, fallbackDomains[p], p, env.MONID_API_KEY, range),
-        }
-      : null,
     env?.TAVILY_API_KEY
       ? {
           key: 'tavily',
@@ -1435,6 +1428,13 @@ export async function fetchLiveMentions({
           key: 'serpapi',
           label: 'SerpApi',
           runPlatform: (p) => fetchSerpApiSite(query, normLang, fallbackSites[p], p, env.SERPAPI_API_KEY, range),
+        }
+      : null,
+    env?.MONID_API_KEY
+      ? {
+          key: 'monid',
+          label: 'Monid Free',
+          runPlatform: (p) => fetchMonidFreeSearchSite(query, normLang, fallbackDomains[p], p, env.MONID_API_KEY, range),
         }
       : null,
   ]
